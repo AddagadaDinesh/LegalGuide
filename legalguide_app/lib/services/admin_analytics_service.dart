@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/law.dart';
@@ -731,6 +732,25 @@ class AdminAnalyticsService {
     ];
   }
 
+  static final ValueNotifier<int> pendingReviewCount = ValueNotifier<int>(0);
+
+  /// Refreshes the count of pending updates awaiting administrator review.
+  static Future<int> refreshPendingCount() async {
+    if (!AuthService.isAdmin) {
+      pendingReviewCount.value = 0;
+      return 0;
+    }
+    try {
+      final res = await fetchPendingUpdates();
+      if (res.isSuccess) {
+        final count = res.updates.where((u) => u.isPending).length;
+        pendingReviewCount.value = count;
+        return count;
+      }
+    } catch (_) {}
+    return pendingReviewCount.value;
+  }
+
   /// Fetches pending legal updates awaiting administrator review.
   /// Server validates token and verifies ADMIN role.
   static Future<AdminPendingUpdatesResult> fetchPendingUpdates() async {
@@ -822,6 +842,7 @@ class AdminAnalyticsService {
 
       final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
       if (response.statusCode == 200) {
+        refreshPendingCount();
         return {'success': true, 'message': data['message'] ?? 'Update approved successfully.'};
       } else {
         return {'success': false, 'error': data['error'] ?? 'Approval failed (${response.statusCode})'};
@@ -852,6 +873,7 @@ class AdminAnalyticsService {
 
       final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
       if (response.statusCode == 200) {
+        refreshPendingCount();
         return {'success': true, 'message': data['message'] ?? 'Update published successfully.'};
       } else {
         return {'success': false, 'error': data['error'] ?? 'Publication failed (${response.statusCode})'};
@@ -883,9 +905,110 @@ class AdminAnalyticsService {
 
       final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
       if (response.statusCode == 200) {
+        refreshPendingCount();
         return {'success': true, 'message': data['message'] ?? 'Update rejected.'};
       } else {
         return {'success': false, 'error': data['error'] ?? 'Rejection failed (${response.statusCode})'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Fetches legal updates from the administration pipeline.
+  /// If [status] is provided, filters by status ('pending_review', 'approved', 'published', 'rejected').
+  /// If [search] is provided, filters across law name, section number, and title.
+  static Future<AdminPendingUpdatesResult> fetchLegalUpdates({String? status, String? search}) async {
+    final token = AuthService.token;
+    if (token == null) {
+      return AdminPendingUpdatesResult.unauthorized(
+        'No administrator session active. Please sign in with an admin account to view and review legal updates.',
+      );
+    }
+
+    final queryParams = <String, String>{};
+    if (status != null && status.isNotEmpty) queryParams['status'] = status;
+    if (search != null && search.isNotEmpty) queryParams['search'] = search;
+
+    final uri = Uri.parse('${ApiService.baseUrl}/admin/legal-updates/').replace(
+      queryParameters: queryParams.isNotEmpty ? queryParams : null,
+    );
+
+    try {
+      final response = await http.get(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Token $token',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        final list = (decoded['updates'] as List? ?? []);
+        final parsed = <AdminPendingUpdateRecord>[];
+        for (final item in list) {
+          try {
+            parsed.add(AdminPendingUpdateRecord.fromJson(Map<String, dynamic>.from(item as Map)));
+          } catch (pe) {
+            assert(() {
+              // ignore: avoid_print
+              print('[AdminAnalytics] Error parsing update item: $pe');
+              return true;
+            }());
+          }
+        }
+        return AdminPendingUpdatesResult.success(
+          parsed,
+          decoded['count'] as int? ?? parsed.length,
+        );
+      } else if (response.statusCode == 401) {
+        return AdminPendingUpdatesResult.unauthorized(
+          'Administrator session expired or invalid token (HTTP 401). Please sign in again.',
+        );
+      } else if (response.statusCode == 403) {
+        return AdminPendingUpdatesResult.forbidden(
+          'Access forbidden (HTTP 403). Only authenticated administrator accounts can view legal updates.',
+        );
+      } else {
+        return AdminPendingUpdatesResult.failure(
+          'Failed to load legal updates: Server returned HTTP ${response.statusCode}',
+          code: response.statusCode,
+        );
+      }
+    } catch (e) {
+      return AdminPendingUpdatesResult.failure(
+        'Unable to connect to updates API ($uri): $e',
+      );
+    }
+  }
+
+  /// Checks official government sources (India Code / Gazette) for new statutory amendments.
+  static Future<Map<String, dynamic>> checkSources() async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return {'success': false, 'error': 'Administrator authentication required.'};
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/admin/legal-updates/check-sources/'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+      ).timeout(const Duration(seconds: 15));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
+      if (response.statusCode == 200) {
+        refreshPendingCount();
+        return {
+          'success': true,
+          'message': data['message'] ?? 'Official sources checked successfully.',
+          'detected_count': data['detected_count'] ?? 0,
+        };
+      } else {
+        return {'success': false, 'error': data['error'] ?? 'Check sources failed (${response.statusCode})'};
       }
     } catch (e) {
       return {'success': false, 'error': 'Network error: $e'};
@@ -900,6 +1023,8 @@ class AdminPendingUpdatesResult {
   final String? error;
   final List<AdminPendingUpdateRecord> updates;
   final int count;
+
+  bool get isSuccess => success;
 
   AdminPendingUpdatesResult({
     required this.success,
@@ -967,6 +1092,17 @@ class AdminPendingUpdateRecord {
   final String? adminNotes;
   final int? previousVersion;
   final int? approvedVersion;
+  final String lawDescription;
+  final String categoryName;
+  final String jurisdiction;
+  final String relatedProvisions;
+  final String changeReason;
+  final String proposedAmendmentInfo;
+  final String? verifiedBy;
+  final String? verifiedAt;
+  final String? publishedBy;
+  final String? publishedAt;
+  final String verificationNotes;
 
   AdminPendingUpdateRecord({
     required this.id,
@@ -994,17 +1130,33 @@ class AdminPendingUpdateRecord {
     this.adminNotes,
     this.previousVersion,
     this.approvedVersion,
+    this.lawDescription = '',
+    this.categoryName = '',
+    this.jurisdiction = '',
+    this.relatedProvisions = '',
+    this.changeReason = '',
+    this.proposedAmendmentInfo = '',
+    this.verifiedBy,
+    this.verifiedAt,
+    this.publishedBy,
+    this.publishedAt,
+    this.verificationNotes = '',
   });
 
-  bool get isPending => status == 'pending_review' || status == 'pending' || status == 'detected';
+  bool get isPending =>
+      status == 'pending_review' ||
+      status == 'pending' ||
+      status == 'detected' ||
+      status == 'needs_verification';
   bool get isApproved => status == 'approved';
   bool get isPublished => status == 'published';
   bool get isRejected => status == 'rejected';
+  String get lawName => actName;
 
   factory AdminPendingUpdateRecord.fromJson(Map<String, dynamic> json) {
     return AdminPendingUpdateRecord(
       id: json['id'] as int? ?? 0,
-      actName: json['act_name'] as String? ?? json['law_name'] as String? ?? '',
+      actName: json['act_name'] as String? ?? json['law_name'] as String? ?? 'Central Law of India',
       sectionNumber: json['section_number'] as String? ?? '',
       updateType: json['update_type'] as String? ?? 'amendment',
       updateTypeDisplay: json['update_type_display'] as String? ?? json['update_type'] as String? ?? '',
@@ -1028,6 +1180,17 @@ class AdminPendingUpdateRecord {
       adminNotes: json['admin_notes'] as String?,
       previousVersion: json['previous_version'] as int?,
       approvedVersion: json['approved_version'] as int?,
+      lawDescription: json['law_description'] as String? ?? '',
+      categoryName: json['category_name'] as String? ?? 'National Statutory Law',
+      jurisdiction: json['jurisdiction'] as String? ?? 'India (Central / Union Jurisdiction)',
+      relatedProvisions: json['related_provisions'] as String? ?? '',
+      changeReason: json['change_reason'] as String? ?? json['proposed_amendment_info'] as String? ?? '',
+      proposedAmendmentInfo: json['proposed_amendment_info'] as String? ?? '',
+      verifiedBy: json['verified_by'] as String?,
+      verifiedAt: json['verified_at'] as String?,
+      publishedBy: json['published_by'] as String?,
+      publishedAt: json['published_at'] as String?,
+      verificationNotes: json['verification_notes'] as String? ?? '',
     );
   }
 }

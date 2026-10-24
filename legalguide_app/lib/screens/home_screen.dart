@@ -8,6 +8,7 @@ import '../models/legal_section.dart';
 import '../repositories/legal_data_repository.dart';
 import '../services/auth_service.dart';
 import '../services/analytics_service.dart';
+import '../services/admin_analytics_service.dart';
 import '../services/bookmark_service.dart';
 import '../services/connectivity_status_service.dart';
 import '../services/legal_content_localization_service.dart';
@@ -57,6 +58,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _neverSynced = false;
   bool _lastSyncSucceeded = true;
   DateTime? _lastSyncTime;
+  DateTime? _lastUpdatedTime;
 
   @override
   void initState() {
@@ -64,6 +66,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _loadData();
     // Start update check in background (non-blocking)
     LegalUpdateService.loadUpdates();
+    if (AuthService.isAdmin) {
+      AdminAnalyticsService.refreshPendingCount();
+    }
   }
 
   Future<void> _loadData() async {
@@ -72,6 +77,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (isOnline) {
       synced = await LegalDataRepository.syncAll();
       await LegalUpdateService.loadUpdates(forceSync: true);
+      if (AuthService.isAdmin) {
+        await AdminAnalyticsService.refreshPendingCount();
+      }
     } else {
       await LegalUpdateService.loadUpdates(forceSync: false);
     }
@@ -86,6 +94,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ViewCountService.getAllCounts(),
       SearchHistoryService.getTopQueries(),
       LegalDataRepository.lastSyncTime(),
+      LegalUpdateService.getLastUpdatedDateTime(),
     ]);
     final hasSyncedBefore = results[0] as bool;
     final categories = results[1] as List<Category>;
@@ -96,6 +105,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final counts = results[6] as Map<int, int>;
     final topSearches = results[7] as List<String>;
     final lastSyncTime = results[8] as DateTime?;
+    final lastUpdatedTime = results[9] as DateTime?;
 
     final frequent = sections
         .where((s) => (counts[s.id] ?? 0) >= ViewCountService.frequentThreshold)
@@ -130,8 +140,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _bookmarkedIds = bookmarks;
       _lookup = SectionLookup(laws, categories);
       _lastSyncTime = lastSyncTime;
+      _lastUpdatedTime = lastUpdatedTime;
       _loading = false;
     });
+
   }
 
   Future<void> _toggleBookmark(int sectionId) async {
@@ -161,205 +173,284 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _formatDate(DateTime? dt) {
-    if (dt == null) return tr('Not available');
-    final day = dt.day.toString().padLeft(2, '0');
-    final month = dt.month.toString().padLeft(2, '0');
-    final year = dt.year.toString();
-    return '$day/$month/$year';
+    return LegalUpdateService.formatDate(dt);
   }
 
   /// User-friendly Legal Updates card (shown to ALL users, including admin).
   /// Admin-specific "Verified Legal Database" management is in Admin Dashboard only.
 
   Widget _buildLegalUpdatesBanner() {
-    return ValueListenableBuilder<int>(
-      valueListenable: LegalUpdateService.unreadCount,
-      builder: (context, unreadCount, _) {
-        return ValueListenableBuilder<NetworkStatus>(
-          valueListenable: ConnectivityStatusService.status,
-          builder: (context, networkStatus, _) {
-            final syncDateStr = _formatDate(_lastSyncTime);
-            final bool isOffline = networkStatus == NetworkStatus.offline;
-            final bool hasUpdates = unreadCount > 0;
-            final bool syncFailed = !_lastSyncSucceeded;
+    return ValueListenableBuilder<String?>(
+      valueListenable: AuthService.currentRole,
+      builder: (context, currentRole, _) {
+        final bool isAdmin = AuthService.isAdmin;
+        return ValueListenableBuilder<int>(
+          valueListenable: AdminAnalyticsService.pendingReviewCount,
+          builder: (context, pendingCount, _) {
+            return ValueListenableBuilder<int>(
+              valueListenable: LegalUpdateService.unreadCount,
+              builder: (context, unreadCount, _) {
+                return ValueListenableBuilder<NetworkStatus>(
+                  valueListenable: ConnectivityStatusService.status,
+                  builder: (context, networkStatus, _) {
+                    final syncDateStr = _formatDate(_lastSyncTime);
+                    final updateDateStr = _formatDate(_lastUpdatedTime);
+                    final bool isOffline = networkStatus == NetworkStatus.offline;
+                    final bool hasUpdates = unreadCount > 0;
+                    final bool syncFailed = !_lastSyncSucceeded;
 
-            final Color bgColor;
-            final Color borderColor;
-            final Color accentColor;
-            final IconData iconData;
-            final String titleText;
-            final String subtitleText;
-            final Widget trailingWidget;
+                    final Color bgColor;
+                    final Color borderColor;
+                    final Color accentColor;
+                    final IconData iconData;
+                    final String titleText;
+                    final String subtitleText;
+                    final Widget trailingWidget;
 
-            if (isOffline || (syncFailed && !hasUpdates)) {
-              // State D: Offline or failed synchronization
-              bgColor = AppColors.warning.withValues(alpha: 0.10);
-              borderColor = AppColors.warning.withValues(alpha: 0.4);
-              accentColor = AppColors.warning;
-              iconData = Icons.cloud_off_rounded;
-              titleText = tr('Offline — Showing Saved Legal Information');
-              subtitleText = '${tr("Last synchronized")}: $syncDateStr';
-              trailingWidget = Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  tr('View Updates'),
-                  style: GoogleFonts.inter(
-                    color: accentColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              );
-            } else if (syncFailed && hasUpdates) {
-              // State C: A newer published version is known but synchronization has not succeeded
-              bgColor = const Color(0xFFF97316).withValues(alpha: 0.10);
-              borderColor = const Color(0xFFF97316).withValues(alpha: 0.4);
-              accentColor = const Color(0xFFEA580C);
-              iconData = Icons.sync_problem_rounded;
-              titleText = tr('Update Available — Sync Required');
-              subtitleText = '${tr("Last synchronized")}: $syncDateStr';
-              trailingWidget = Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  tr('Sync Now'),
-                  style: GoogleFonts.inter(
-                    color: accentColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              );
-            } else if (hasUpdates) {
-              // State B: A published update is available
-              bgColor = AppColors.accent.withValues(alpha: 0.08);
-              borderColor = AppColors.accent.withValues(alpha: 0.35);
-              accentColor = AppColors.accent;
-              iconData = Icons.campaign_rounded;
-              titleText = tr('New Legal Information Available');
-              subtitleText = '$unreadCount ${tr("new verified updates available")}';
-              trailingWidget = Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                    margin: const EdgeInsets.only(right: 6),
-                    decoration: BoxDecoration(
-                      color: AppColors.accent,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      unreadCount > 1 ? '$unreadCount NEW' : 'NEW',
-                      style: GoogleFonts.inter(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: accentColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      tr('View Updates'),
-                      style: GoogleFonts.inter(
-                        color: accentColor,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            } else {
-              // State A: No unseen published updates
-              bgColor = AppColors.success.withValues(alpha: 0.07);
-              borderColor = AppColors.success.withValues(alpha: 0.3);
-              accentColor = AppColors.success;
-              iconData = Icons.check_circle_rounded;
-              titleText = tr('Legal Information Up to Date');
-              subtitleText = '${tr("Last synchronized")}: $syncDateStr';
-              trailingWidget = Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  tr('View Updates'),
-                  style: GoogleFonts.inter(
-                    color: accentColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              );
-            }
-
-            return InkWell(
-              onTap: () async {
-                if (syncFailed && hasUpdates && !isOffline) {
-                  await _loadData();
-                } else {
-                  await Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (context) => const LegalUpdatesScreen()),
-                  );
-                  if (mounted) {
-                    await LegalUpdateService.loadUpdates();
-                    await _loadData();
-                  }
-                }
-              },
-              borderRadius: BorderRadius.circular(AppRadius.card),
-              child: Container(
-                margin: const EdgeInsets.only(bottom: 14),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                decoration: BoxDecoration(
-                  color: bgColor,
-                  borderRadius: BorderRadius.circular(AppRadius.card),
-                  border: Border.all(color: borderColor),
-                ),
-                child: Row(
-                  children: [
-                    Icon(iconData, color: accentColor, size: 18),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    if (isAdmin && pendingCount > 0) {
+                      // Admin experience: Pending updates awaiting review
+                      bgColor = const Color(0xFFF59E0B).withValues(alpha: 0.12);
+                      borderColor = const Color(0xFFF59E0B).withValues(alpha: 0.45);
+                      accentColor = const Color(0xFFD97706);
+                      iconData = Icons.rate_review_rounded;
+                      titleText = tr('Legal Updates / Synchronization');
+                      subtitleText = '$pendingCount ${pendingCount == 1 ? tr("legal update awaiting review") : tr("legal updates awaiting review")}';
+                      trailingWidget = Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            titleText,
-                            style: GoogleFonts.inter(
-                              color: AppColors.textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                            margin: const EdgeInsets.only(right: 6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFD97706),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '$pendingCount PENDING',
+                              style: GoogleFonts.inter(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                          Text(
-                            subtitleText,
-                            style: GoogleFonts.inter(
-                              color: AppColors.textSecondary,
-                              fontSize: 11,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: accentColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              tr('Review Updates'),
+                              style: GoogleFonts.inter(
+                                color: accentColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
+                      );
+                    } else if (isAdmin && pendingCount == 0 && !hasUpdates) {
+                      // Admin experience: No pending updates, synchronized
+                      bgColor = AppColors.success.withValues(alpha: 0.07);
+                      borderColor = AppColors.success.withValues(alpha: 0.3);
+                      accentColor = AppColors.success;
+                      iconData = Icons.check_circle_rounded;
+                      titleText = tr('Legal Updates / Synchronization');
+                      subtitleText = tr('Legal database synchronized. No pending reviews.');
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('View Updates'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (isOffline || (syncFailed && !hasUpdates)) {
+                      // State D: Offline or failed synchronization
+                      bgColor = AppColors.warning.withValues(alpha: 0.10);
+                      borderColor = AppColors.warning.withValues(alpha: 0.4);
+                      accentColor = AppColors.warning;
+                      iconData = Icons.cloud_off_rounded;
+                      titleText = tr('Offline — Showing Saved Legal Information');
+                      subtitleText = '${tr("Last updated")}: $updateDateStr';
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('View Updates'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (syncFailed && hasUpdates) {
+                      // State C: A newer published version is known but synchronization has not succeeded
+                      bgColor = const Color(0xFFF97316).withValues(alpha: 0.10);
+                      borderColor = const Color(0xFFF97316).withValues(alpha: 0.4);
+                      accentColor = const Color(0xFFEA580C);
+                      iconData = Icons.sync_problem_rounded;
+                      titleText = tr('Update Available — Sync Required');
+                      subtitleText = '${tr("Last updated")}: $updateDateStr';
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('Sync Now'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (hasUpdates) {
+                      // State B: A published update is available
+                      bgColor = AppColors.accent.withValues(alpha: 0.08);
+                      borderColor = AppColors.accent.withValues(alpha: 0.35);
+                      accentColor = AppColors.accent;
+                      iconData = Icons.campaign_rounded;
+                      titleText = tr('New Legal Update Available');
+                      subtitleText = '$unreadCount ${tr("new verified updates available")}';
+                      trailingWidget = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                            margin: const EdgeInsets.only(right: 6),
+                            decoration: BoxDecoration(
+                              color: AppColors.accent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              unreadCount > 1 ? '$unreadCount NEW' : 'NEW',
+                              style: GoogleFonts.inter(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: accentColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              tr('View Updates'),
+                              style: GoogleFonts.inter(
+                                color: accentColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    } else {
+                      // State A: No unseen published updates
+                      bgColor = AppColors.success.withValues(alpha: 0.07);
+                      borderColor = AppColors.success.withValues(alpha: 0.3);
+                      accentColor = AppColors.success;
+                      iconData = Icons.check_circle_rounded;
+                      titleText = tr('Legal Information Up to Date');
+                      subtitleText = '${tr("Last updated")}: $updateDateStr';
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('View Updates'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    }
+
+
+                    return InkWell(
+                      onTap: () async {
+                        if (syncFailed && hasUpdates && !isOffline && !isAdmin) {
+                          await _loadData();
+                        } else {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (context) => const LegalUpdatesScreen()),
+                          );
+                          if (mounted) {
+                            await LegalUpdateService.loadUpdates();
+                            if (AuthService.isAdmin) {
+                              await AdminAnalyticsService.refreshPendingCount();
+                            }
+                            await _loadData();
+                          }
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(AppRadius.card),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: bgColor,
+                          borderRadius: BorderRadius.circular(AppRadius.card),
+                          border: Border.all(color: borderColor),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(iconData, color: accentColor, size: 18),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    titleText,
+                                    style: GoogleFonts.inter(
+                                      color: AppColors.textPrimary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    subtitleText,
+                                    style: GoogleFonts.inter(
+                                      color: AppColors.textSecondary,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            trailingWidget,
+                          ],
+                        ),
                       ),
-                    ),
-                    trailingWidget,
-                  ],
-                ),
-              ),
+                    );
+                  },
+                );
+              },
             );
           },
         );

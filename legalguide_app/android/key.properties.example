@@ -1,0 +1,14 @@
+# Release signing configuration template for LegalGuide Android APK
+# IMPORTANT: Never commit your actual key.properties file or keystore to version control!
+# Copy this file to `key.properties` in this directory and populate with your credentials.
+#
+# Path to the permanent release keystore file.
+# Note: Use forward slashes (/) even on Windows.
+storeFile=C:/Users/JAI MATA DI/.android/keystores/legalguide-release.jks
+
+# Key alias defined when creating the keystore
+keyAlias=legalguide_release_key
+
+# Passwords configured during keystore generation
+storePassword=YOUR_KEYSTORE_PASSWORD_HERE
+keyPassword=YOUR_KEY_PASSWORD_HERE

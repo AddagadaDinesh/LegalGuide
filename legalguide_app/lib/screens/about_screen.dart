@@ -28,7 +28,6 @@ class _AboutScreenState extends State<AboutScreen> {
     final user = AuthService.currentUsername.value?.toLowerCase().trim();
     return user == 'dinesh' ||
         user == 'dinesh03' ||
-        user == 'admin' ||
         user == 'dinesh_admin';
   }
 

@@ -5,6 +5,7 @@ import 'package:legalguide_app/models/legal_section_version.dart';
 import 'package:legalguide_app/models/legal_update.dart';
 import 'package:legalguide_app/services/admin_analytics_service.dart';
 import 'package:legalguide_app/services/auth_service.dart';
+import 'package:legalguide_app/services/legal_update_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -221,6 +222,157 @@ void main() {
       final parsedVersions = versionsRaw.map((v) => LegalSectionVersion.fromJson(Map<String, dynamic>.from(v))).toList();
       expect(parsedVersions.length, 1);
       expect(parsedVersions[0].version, 1);
+    });
+
+    test('6. 15-day publication retention rule in LegalUpdateService enforces exact boundary', () {
+      final now = DateTime.utc(2026, 10, 22, 12, 0, 0);
+
+      // Record 1: Fresh update published 3 days ago
+      final freshUpdate = LegalUpdate(
+        id: 1,
+        title: 'Fresh Update',
+        description: 'Published 3 days ago',
+        updateType: 'amendment',
+        updateTypeDisplay: 'Amendment',
+        affectedLawName: 'BNS 2023',
+        affectedLawShortName: 'BNS',
+        affectedSection: '101',
+        officialSourceName: 'India Code',
+        officialSourceUrl: 'https://www.indiacode.gov.in/',
+        publishedAt: now.subtract(const Duration(days: 3)).toIso8601String(),
+      );
+      expect(LegalUpdateService.isWithinRetention(freshUpdate, now: now), isTrue);
+
+      // Record 2: Near boundary (14 days, 23 hours ago)
+      final nearBoundaryUpdate = LegalUpdate(
+        id: 2,
+        title: 'Near Boundary Update',
+        description: 'Published 14d 23h ago',
+        updateType: 'amendment',
+        updateTypeDisplay: 'Amendment',
+        affectedLawName: 'BNS 2023',
+        affectedLawShortName: 'BNS',
+        affectedSection: '102',
+        officialSourceName: 'India Code',
+        officialSourceUrl: 'https://www.indiacode.gov.in/',
+        publishedAt: now.subtract(const Duration(days: 14, hours: 23)).toIso8601String(),
+      );
+      expect(LegalUpdateService.isWithinRetention(nearBoundaryUpdate, now: now), isTrue);
+
+      // Record 3: Expired update (15 days, 1 minute ago)
+      final expiredUpdate = LegalUpdate(
+        id: 3,
+        title: 'Expired Update',
+        description: 'Published 15d 1m ago',
+        updateType: 'amendment',
+        updateTypeDisplay: 'Amendment',
+        affectedLawName: 'BNS 2023',
+        affectedLawShortName: 'BNS',
+        affectedSection: '103',
+        officialSourceName: 'India Code',
+        officialSourceUrl: 'https://www.indiacode.gov.in/',
+        publishedAt: now.subtract(const Duration(days: 15, minutes: 1)).toIso8601String(),
+      );
+      expect(LegalUpdateService.isWithinRetention(expiredUpdate, now: now), isFalse);
+
+      // Record 4: Missing publication timestamp safely retained without silent expiry
+      final missingDateUpdate = LegalUpdate(
+        id: 4,
+        title: 'Missing Date Update',
+        description: 'Timestamp unavailable',
+        updateType: 'amendment',
+        updateTypeDisplay: 'Amendment',
+        affectedLawName: 'BNS 2023',
+        affectedLawShortName: 'BNS',
+        affectedSection: '104',
+        officialSourceName: 'India Code',
+        officialSourceUrl: 'https://www.indiacode.gov.in/',
+        publishedAt: '',
+      );
+      expect(LegalUpdateService.isWithinRetention(missingDateUpdate, now: now), isTrue);
+    });
+
+    test('7. Review lifecycle workflow status separation (ALL, PENDING, APPROVED, PUBLISHED, REJECTED)', () {
+      final recPending = AdminPendingUpdateRecord.fromJson({
+        'id': 1,
+        'act_name': 'BNS 2023',
+        'section_number': '101',
+        'status': 'pending_review',
+        'status_display': 'Pending Review',
+        'proposed_title': 'Section 101',
+        'proposed_legal_text': 'Text 101',
+      });
+
+      final recApproved = AdminPendingUpdateRecord.fromJson({
+        'id': 2,
+        'act_name': 'BNS 2023',
+        'section_number': '102',
+        'status': 'approved',
+        'status_display': 'Approved',
+        'proposed_title': 'Section 102',
+        'proposed_legal_text': 'Text 102',
+        'reviewed_by': 'admin_reviewer',
+        'reviewed_at': '2026-10-20T10:00:00Z',
+      });
+
+      final recPublished = AdminPendingUpdateRecord.fromJson({
+        'id': 3,
+        'act_name': 'BNS 2023',
+        'section_number': '103',
+        'status': 'published',
+        'status_display': 'Published',
+        'proposed_title': 'Section 103',
+        'proposed_legal_text': 'Text 103',
+        'published_by': 'admin_publisher',
+        'published_at': '2026-10-21T10:00:00Z',
+      });
+
+      final recRejected = AdminPendingUpdateRecord.fromJson({
+        'id': 4,
+        'act_name': 'BNS 2023',
+        'section_number': '104',
+        'status': 'rejected',
+        'status_display': 'Rejected',
+        'proposed_title': 'Section 104',
+        'proposed_legal_text': 'Text 104',
+        'admin_notes': 'Contradicts gazette notice.',
+      });
+
+      final allRecords = [recPending, recApproved, recPublished, recRejected];
+
+      // ALL tab
+      expect(allRecords.length, 4);
+
+      // PENDING tab
+      final pendingList = allRecords.where((u) => u.isPending).toList();
+      expect(pendingList.length, 1);
+      expect(pendingList.first.id, 1);
+
+      // APPROVED tab
+      final approvedList = allRecords.where((u) => u.isApproved).toList();
+      expect(approvedList.length, 1);
+      expect(approvedList.first.id, 2);
+
+      // PUBLISHED tab
+      final publishedList = allRecords.where((u) => u.isPublished).toList();
+      expect(publishedList.length, 1);
+      expect(publishedList.first.id, 3);
+
+      // REJECTED tab
+      final rejectedList = allRecords.where((u) => u.isRejected).toList();
+      expect(rejectedList.length, 1);
+      expect(rejectedList.first.id, 4);
+    });
+
+    test('8. Date formatting helper handles ISO strings, nulls, and consistent DD MMM YYYY, HH:mm', () {
+      final testDt = DateTime(2026, 10, 12, 14, 30);
+      final formattedDt = LegalUpdateService.formatDateTime(testDt);
+      expect(formattedDt, '12 Oct 2026, 14:30');
+
+      expect(LegalUpdateService.formatDateTime(null), 'Not available');
+      expect(LegalUpdateService.formatDateTimeString(''), 'Not available');
+      expect(LegalUpdateService.formatDateTimeString(null), 'Not available');
+      expect(LegalUpdateService.formatDate(null), 'Not available');
     });
   });
 }
