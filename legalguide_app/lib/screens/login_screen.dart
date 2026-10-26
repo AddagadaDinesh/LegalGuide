@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../localization/app_strings.dart';
+import '../services/app_navigator.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import 'admin_dashboard_screen.dart';
@@ -61,8 +62,8 @@ class _LoginScreenState extends State<LoginScreen> {
               TextButton(
                 onPressed: () {
                   Navigator.pop(dialogContext);
-                  Navigator.pushReplacement(
-                    context,
+                  AppNavigator.resetToHome();
+                  AppNavigator.key.currentState?.push(
                     MaterialPageRoute(
                       builder: (context) => const AdminDashboardScreen(),
                     ),
@@ -77,7 +78,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                AppNavigator.resetToHome();
+              },
               child: Text(
                 tr('OK'),
                 style: GoogleFonts.inter(
@@ -90,7 +94,7 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
       if (!mounted) return;
-      Navigator.pop(context, true);
+      AppNavigator.resetToHome();
     } else {
       setState(() => _error = result.error);
     }

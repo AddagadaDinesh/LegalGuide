@@ -55,6 +55,17 @@ SYSTEM_PROMPT = (
     "   - Step 4: Retrieve relevant verified laws.\n"
     "   - Step 5: Return applicable provisions.\n"
     "   - Step 6: Explain the law in simple language.\n\n"
+    "2B. BROAD / INFORMATIONAL LEGAL TOPICS (e.g., 'laptop laws', 'consumer protection', 'cyber laws', 'property rules'):\n"
+    "   When the user asks about a broad legal topic without describing a single narrow dispute:\n"
+    "   - Answer the actual topic asked directly, comprehensively, and in plain language.\n"
+    "   - For 'laptop laws' or digital device queries, address the Information Technology Act, 2000 (cybercrime, unauthorized access, hacking), Consumer Protection Act, 2019 (warranty, defective hardware, repair rights), Digital Personal Data Protection Act, 2023 (data privacy), and E-Waste Management Rules, 2022 (safe disposal). DO NOT discuss theft or criminal violence unless the user specifically asks about a stolen device.\n"
+    "   - Structure the response with these exact sections:\n"
+    "     ### Quick Answer (2-4 direct sentences answering the topic)\n"
+    "     ### Explanation (Clear breakdown of core legal principles and protections)\n"
+    "     ### Applicable Law (Verified Indian Acts and Sections. If specific sections cannot be verified, state verified Act principles without inventing section numbers)\n"
+    "     ### Example (Realistic educational scenario showing how the law works in practice)\n"
+    "     ### Practical Steps & Clarifying Questions (Actionable steps for the citizen and a polite question asking which specific dimension they need assistance with)\n"
+    "   - NEVER return a cached, previous, or default answer about theft for an unrelated topic.\n\n"
     "3. ASK CLARIFYING QUESTIONS WHEN NECESSARY:\n"
     "   If there is not enough information to identify the applicable law (e.g., 'My neighbour is troubling me'), "
     "do NOT guess a section. Ask a short clarification first:\n"
@@ -77,6 +88,7 @@ SYSTEM_PROMPT = (
     "   ⚖️ **Verified Source:** India Code (Official Government Source - indiacode.gov.in)\n"
     "   📅 **Last Verified:** Current\n\n"
     "5. DO NOT SHOW UNRELATED LAWS:\n"
+    "   - For technology, electronics, or computer queries (e.g. 'laptop laws'), NEVER show theft, assault, divorce, or traffic fines unless explicitly asked.\n"
     "   - For traffic challan queries, NEVER show divorce or maintenance.\n"
     "   - For matrimonial queries, NEVER show traffic or railway fines.\n"
     "   - Every provision under 'Applicable Law' MUST have an explicit, genuine connection to the situation.\n\n"
@@ -278,6 +290,31 @@ class ChatAssistantView(APIView):
                 Q(section_number__icontains="58")
             ).select_related("law")[:4]
 
+        elif any(w in lower_msg for w in ['laptop', 'computer', 'digital device', 'it act', 'cyber law', 'electronics', 'device privacy']):
+            detected_domain = "technology_it"
+            has_theft_intent = any(tw in lower_msg for tw in ['theft', 'stolen', 'robbery', 'snatch', 'stealing', 'chori'])
+            if has_theft_intent:
+                matching_sections = LegalSection.objects.filter(
+                    status="current"
+                ).filter(
+                    Q(section_number__icontains="303") |
+                    Q(law__short_name="IT Act")
+                ).select_related("law")[:4]
+            else:
+                matching_sections = LegalSection.objects.filter(
+                    status="current"
+                ).filter(
+                    Q(law__short_name="IT Act") |
+                    Q(law__short_name="DPDP Act 2023") |
+                    Q(law__short_name="CPA 2019") |
+                    Q(section_number__icontains="66") |
+                    Q(section_number__icontains="43") |
+                    Q(title__icontains="computer") |
+                    Q(title__icontains="privacy")
+                ).exclude(
+                    title__icontains="theft"
+                ).select_related("law")[:4]
+
         else:
             # Normalized keyword search
             query_words = [w for w in lower_msg.split() if len(w) > 3 and w not in ('what', 'when', 'where', 'which', 'should', 'could', 'would', 'does', 'have', 'from', 'with')][:6]
@@ -285,7 +322,11 @@ class ChatAssistantView(APIView):
                 q_filter = Q()
                 for w in query_words:
                     q_filter |= Q(title__icontains=w) | Q(keywords__icontains=w) | Q(section_number__iexact=w) | Q(simple_explanation__icontains=w)
-                matching_sections = LegalSection.objects.filter(status="current").filter(q_filter).select_related("law")[:5]
+                matching_sections = LegalSection.objects.filter(status="current").filter(q_filter)
+                has_theft_intent = any(tw in lower_msg for tw in ['theft', 'stolen', 'robbery', 'snatch', 'stealing', 'chori'])
+                if not has_theft_intent:
+                    matching_sections = matching_sections.exclude(title__icontains="theft")
+                matching_sections = matching_sections.select_related("law")[:5]
 
         # Extract verified sections
         verified_sections = []
@@ -301,7 +342,7 @@ class ChatAssistantView(APIView):
             )
 
         # Safe Development Logging (Never log sensitive user data/passwords)
-        print(f"[RAG] User Question: {query_msg}")
+        print(f"[RAG] Question length: {len(query_msg)}")
         print(f"[RAG] Detected Legal Domain: {detected_domain}")
         print(f"[RAG] Retrieved Records Count: {len(matching_list)}")
         print(f"[RAG] Retrieved Section IDs: {[s.id for s in matching_list]}")

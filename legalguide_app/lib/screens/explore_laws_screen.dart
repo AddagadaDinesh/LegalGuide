@@ -9,6 +9,7 @@ import '../models/legal_matter.dart';
 import '../models/legal_section.dart';
 import '../repositories/legal_data_repository.dart';
 import '../services/analytics_service.dart';
+import '../services/auth_service.dart';
 import '../services/bookmark_service.dart';
 import '../services/locale_service.dart';
 import '../services/search_history_service.dart';
@@ -68,7 +69,36 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
     _selectedCategoryId = widget.lockedCategoryId;
     _query = widget.initialQuery ?? '';
     _searchController = TextEditingController(text: _query);
+    BookmarkService.bookmarkVersion.addListener(_onBookmarksChanged);
+    AuthService.currentUserId.addListener(_onUserChanged);
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    BookmarkService.bookmarkVersion.removeListener(_onBookmarksChanged);
+    AuthService.currentUserId.removeListener(_onUserChanged);
+    _searchRecordDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onBookmarksChanged() async {
+    final bookmarks = await BookmarkService.getBookmarkedIds();
+    if (mounted) setState(() => _bookmarkedIds = bookmarks);
+  }
+
+  Future<void> _onUserChanged() async {
+    _searchRecordDebounce?.cancel();
+    _searchController.clear();
+    _query = '';
+    _selectedCategoryId = widget.lockedCategoryId;
+    final bookmarks = await BookmarkService.getBookmarkedIds();
+    if (mounted) {
+      setState(() {
+        _bookmarkedIds = bookmarks;
+      });
+    }
   }
 
   Future<void> _loadData() async {
@@ -114,12 +144,7 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    _searchRecordDebounce?.cancel();
-    _searchController.dispose();
-    super.dispose();
-  }
+
 
   List<Category> get _matchedCategories {
     if (_query.isEmpty) return [];

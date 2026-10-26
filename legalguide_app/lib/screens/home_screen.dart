@@ -55,15 +55,19 @@ class _HomeScreenState extends State<HomeScreen> {
   Set<int> _bookmarkedIds = {};
   SectionLookup? _lookup;
   bool _loading = true;
-  bool _neverSynced = false;
-  bool _lastSyncSucceeded = true;
+  bool _hasSyncedBefore = false;
+  bool _syncHadError = false;
   DateTime? _lastSyncTime;
   DateTime? _lastUpdatedTime;
+  bool _isSyncing = false;
 
   @override
   void initState() {
     super.initState();
-    _loadData();
+    widget.bookmarkVersion.addListener(_onBookmarksChanged);
+    AuthService.currentUserId.addListener(_onUserChanged);
+    ConnectivityStatusService.status.addListener(_onConnectivityChanged);
+    _loadLocalData();
     // Start update check in background (non-blocking)
     LegalUpdateService.loadUpdates();
     if (AuthService.isAdmin) {
@@ -71,21 +75,44 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _loadData() async {
-    final isOnline = ConnectivityStatusService.isInternetConnected;
-    bool synced = false;
-    if (isOnline) {
-      synced = await LegalDataRepository.syncAll();
-      await LegalUpdateService.loadUpdates(forceSync: true);
-      if (AuthService.isAdmin) {
-        await AdminAnalyticsService.refreshPendingCount();
-      }
-    } else {
-      await LegalUpdateService.loadUpdates(forceSync: false);
-    }
+  @override
+  void dispose() {
+    widget.bookmarkVersion.removeListener(_onBookmarksChanged);
+    AuthService.currentUserId.removeListener(_onUserChanged);
+    ConnectivityStatusService.status.removeListener(_onConnectivityChanged);
+    super.dispose();
+  }
 
+  Future<void> _onBookmarksChanged() async {
+    final bookmarks = await BookmarkService.getBookmarkedIds();
+    if (mounted) setState(() => _bookmarkedIds = bookmarks);
+  }
+
+  Future<void> _onUserChanged() async {
+    final bookmarks = await BookmarkService.getBookmarkedIds();
+    final topSearches = await SearchHistoryService.getTopQueries();
+    if (mounted) {
+      setState(() {
+        _bookmarkedIds = bookmarks;
+        _popularSearches = topSearches.isNotEmpty
+            ? topSearches.toSet().toList()
+            : LegalContentLocalizationService.popularSearches.map((e) => e.id).toList();
+      });
+    }
+  }
+
+  void _onConnectivityChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  /// 1. Immediately loads data and sync status from persistent local storage
+  Future<void> _loadLocalData() async {
     final results = await Future.wait([
       LegalDataRepository.hasSyncedBefore(),
+      LegalDataRepository.lastSyncTime(),
+      LegalUpdateService.getLastUpdatedDateTime(),
       LegalDataRepository.loadCategories(),
       LegalDataRepository.loadLaws(),
       LegalDataRepository.loadSections(),
@@ -93,19 +120,17 @@ class _HomeScreenState extends State<HomeScreen> {
       BookmarkService.getBookmarkedIds(),
       ViewCountService.getAllCounts(),
       SearchHistoryService.getTopQueries(),
-      LegalDataRepository.lastSyncTime(),
-      LegalUpdateService.getLastUpdatedDateTime(),
     ]);
     final hasSyncedBefore = results[0] as bool;
-    final categories = results[1] as List<Category>;
-    final laws = results[2] as List<Law>;
-    final sections = results[3] as List<LegalSection>;
-    final matters = results[4] as List<LegalMatter>;
-    final bookmarks = results[5] as Set<int>;
-    final counts = results[6] as Map<int, int>;
-    final topSearches = results[7] as List<String>;
-    final lastSyncTime = results[8] as DateTime?;
-    final lastUpdatedTime = results[9] as DateTime?;
+    final lastSyncTime = results[1] as DateTime?;
+    final lastUpdatedTime = results[2] as DateTime?;
+    final categories = results[3] as List<Category>;
+    final laws = results[4] as List<Law>;
+    final sections = results[5] as List<LegalSection>;
+    final matters = results[6] as List<LegalMatter>;
+    final bookmarks = results[7] as Set<int>;
+    final counts = results[8] as Map<int, int>;
+    final topSearches = results[9] as List<String>;
 
     final frequent = sections
         .where((s) => (counts[s.id] ?? 0) >= ViewCountService.frequentThreshold)
@@ -129,8 +154,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final topFrequent = frequent.where((s) => !commonIds.contains(s.id)).take(3).toList();
 
     setState(() {
-      _neverSynced = !synced && !hasSyncedBefore;
-      _lastSyncSucceeded = synced;
+      _hasSyncedBefore = hasSyncedBefore;
+      _lastSyncTime = lastSyncTime;
+      _lastUpdatedTime = lastUpdatedTime;
+      _syncHadError = false;
       _categories = categories;
       _frequentSections = topFrequent;
       _commonlyReferenced = topCommon;
@@ -139,11 +166,79 @@ class _HomeScreenState extends State<HomeScreen> {
           : LegalContentLocalizationService.popularSearches.map((e) => e.id).toList();
       _bookmarkedIds = bookmarks;
       _lookup = SectionLookup(laws, categories);
-      _lastSyncTime = lastSyncTime;
-      _lastUpdatedTime = lastUpdatedTime;
       _loading = false;
     });
 
+    // 2. Perform non-blocking background connectivity and sync check
+    _checkAndSyncInBackground();
+  }
+
+  /// Performs background connectivity check and synchronization
+  Future<void> _checkAndSyncInBackground({bool force = false}) async {
+    if (_isSyncing) return;
+    _isSyncing = true;
+
+    try {
+      if (!ConnectivityStatusService.hasCompletedInitialCheck || force) {
+        await ConnectivityStatusService.checkNow(force: force);
+      }
+
+      final isOnline = ConnectivityStatusService.isInternetConnected;
+      final isBackendAvailable = ConnectivityStatusService.isBackendAvailable;
+
+      if (isOnline && isBackendAvailable) {
+        final synced = await LegalDataRepository.syncAll();
+        await LegalUpdateService.loadUpdates(forceSync: true);
+        if (AuthService.isAdmin) {
+          await AdminAnalyticsService.refreshPendingCount();
+        }
+
+        if (synced) {
+          final freshSyncTime = await LegalDataRepository.lastSyncTime();
+          final freshUpdatedTime = await LegalUpdateService.getLastUpdatedDateTime();
+          final freshCategories = await LegalDataRepository.loadCategories();
+          final freshLaws = await LegalDataRepository.loadLaws();
+
+          if (mounted) {
+            setState(() {
+              _hasSyncedBefore = true;
+              _syncHadError = false;
+              _lastSyncTime = freshSyncTime ?? _lastSyncTime;
+              _lastUpdatedTime = freshUpdatedTime ?? _lastUpdatedTime;
+              _categories = freshCategories;
+              _lookup = SectionLookup(freshLaws, freshCategories);
+            });
+          }
+        } else {
+          if (mounted) {
+            setState(() {
+              _syncHadError = true;
+            });
+          }
+        }
+      } else {
+        await LegalUpdateService.loadUpdates(forceSync: false);
+        if (mounted) {
+          setState(() {
+            _syncHadError = false;
+          });
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _syncHadError = true;
+        });
+      }
+    } finally {
+      _isSyncing = false;
+    }
+  }
+
+  Future<void> _handleRefresh() async {
+    await _checkAndSyncInBackground(force: true);
+    await _onBookmarksChanged();
+    await _onUserChanged();
   }
 
   Future<void> _toggleBookmark(int sectionId) async {
@@ -158,7 +253,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       MaterialPageRoute(builder: (context) => SectionDetailScreen(section: section)),
     );
-    _loadData();
+    _loadLocalData();
   }
 
   void _openSearchSuggestion(String query) {
@@ -170,10 +265,6 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (context) => ExploreLawsScreen(initialQuery: query, showAppBar: true),
       ),
     );
-  }
-
-  String _formatDate(DateTime? dt) {
-    return LegalUpdateService.formatDate(dt);
   }
 
   /// User-friendly Legal Updates card (shown to ALL users, including admin).
@@ -193,11 +284,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 return ValueListenableBuilder<NetworkStatus>(
                   valueListenable: ConnectivityStatusService.status,
                   builder: (context, networkStatus, _) {
-                    final syncDateStr = _formatDate(_lastSyncTime);
-                    final updateDateStr = _formatDate(_lastUpdatedTime);
-                    final bool isOffline = networkStatus == NetworkStatus.offline;
+                    final bool hasChecked = ConnectivityStatusService.hasCompletedInitialCheck;
+                    final NetworkStatus netStatus = networkStatus;
+                    final bool isOffline = hasChecked && netStatus == NetworkStatus.offline;
+                    final bool isBackendDown = hasChecked && netStatus == NetworkStatus.internetAvailableBackendUnavailable;
                     final bool hasUpdates = unreadCount > 0;
-                    final bool syncFailed = !_lastSyncSucceeded;
+                    final DateTime? effectiveDate = _lastSyncTime ?? _lastUpdatedTime;
 
                     final Color bgColor;
                     final Color borderColor;
@@ -251,7 +343,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ],
                       );
-                    } else if (isAdmin && pendingCount == 0 && !hasUpdates) {
+                    } else if (isAdmin && pendingCount == 0 && !hasUpdates && !_syncHadError && !isOffline && !isBackendDown && hasChecked) {
                       // Admin experience: No pending updates, synchronized
                       bgColor = AppColors.success.withValues(alpha: 0.07);
                       borderColor = AppColors.success.withValues(alpha: 0.3);
@@ -274,14 +366,64 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       );
-                    } else if (isOffline || (syncFailed && !hasUpdates)) {
-                      // State D: Offline or failed synchronization
+                    } else if (!hasChecked) {
+                      // State 1: Initial connectivity check in progress (prevents premature offline/online claims)
+                      bgColor = const Color(0xFF6366F1).withValues(alpha: 0.08);
+                      borderColor = const Color(0xFF6366F1).withValues(alpha: 0.3);
+                      accentColor = const Color(0xFF6366F1);
+                      iconData = Icons.sync_rounded;
+                      titleText = tr('Checking Legal Updates...');
+                      subtitleText = _hasSyncedBefore && effectiveDate != null
+                          ? tr('Saved legal content')
+                          : tr('Connecting to legal server...');
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('Checking'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (!_hasSyncedBefore && effectiveDate == null) {
+                      // State 2: Never synchronized yet
+                      bgColor = const Color(0xFF64748B).withValues(alpha: 0.08);
+                      borderColor = const Color(0xFF94A3B8).withValues(alpha: 0.35);
+                      accentColor = const Color(0xFF475569);
+                      iconData = Icons.cloud_queue_rounded;
+                      titleText = tr('Built-in Legal Content');
+                      subtitleText = isOffline
+                          ? tr('Offline — Built-in content ready')
+                          : tr('Not synchronized yet with online server');
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('Sync Now'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (isOffline) {
+                      // State 3: Offline with previously saved legal content
                       bgColor = AppColors.warning.withValues(alpha: 0.10);
                       borderColor = AppColors.warning.withValues(alpha: 0.4);
                       accentColor = AppColors.warning;
                       iconData = Icons.cloud_off_rounded;
                       titleText = tr('Offline — Showing Saved Legal Information');
-                      subtitleText = '${tr("Last updated")}: $updateDateStr';
+                      subtitleText = '';
                       trailingWidget = Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
@@ -297,14 +439,60 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       );
-                    } else if (syncFailed && hasUpdates) {
-                      // State C: A newer published version is known but synchronization has not succeeded
+                    } else if (isBackendDown) {
+                      // State 4: Internet available but backend unavailable
+                      bgColor = const Color(0xFFF59E0B).withValues(alpha: 0.12);
+                      borderColor = const Color(0xFFF59E0B).withValues(alpha: 0.45);
+                      accentColor = const Color(0xFFD97706);
+                      iconData = Icons.cloud_off_rounded;
+                      titleText = tr('Server Unavailable — Showing Saved Legal Information');
+                      subtitleText = '';
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('Retry'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (_syncHadError && !hasUpdates) {
+                      // State 5: Sync failed with error, retain last successful timestamp
+                      bgColor = const Color(0xFFF97316).withValues(alpha: 0.10);
+                      borderColor = const Color(0xFFF97316).withValues(alpha: 0.4);
+                      accentColor = const Color(0xFFEA580C);
+                      iconData = Icons.sync_problem_rounded;
+                      titleText = tr('Sync Interrupted — Showing Saved Legal Information');
+                      subtitleText = '';
+                      trailingWidget = Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tr('Retry'),
+                          style: GoogleFonts.inter(
+                            color: accentColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    } else if (_syncHadError && hasUpdates) {
+                      // State 6: Update Available but sync failed
                       bgColor = const Color(0xFFF97316).withValues(alpha: 0.10);
                       borderColor = const Color(0xFFF97316).withValues(alpha: 0.4);
                       accentColor = const Color(0xFFEA580C);
                       iconData = Icons.sync_problem_rounded;
                       titleText = tr('Update Available — Sync Required');
-                      subtitleText = '${tr("Last updated")}: $updateDateStr';
+                      subtitleText = '';
                       trailingWidget = Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
@@ -321,7 +509,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       );
                     } else if (hasUpdates) {
-                      // State B: A published update is available
+                      // State 7: A published update is available
                       bgColor = AppColors.accent.withValues(alpha: 0.08);
                       borderColor = AppColors.accent.withValues(alpha: 0.35);
                       accentColor = AppColors.accent;
@@ -365,13 +553,13 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       );
                     } else {
-                      // State A: No unseen published updates
+                      // State 8: Legal Information Up to Date (successful sync or verified no changes)
                       bgColor = AppColors.success.withValues(alpha: 0.07);
                       borderColor = AppColors.success.withValues(alpha: 0.3);
                       accentColor = AppColors.success;
                       iconData = Icons.check_circle_rounded;
                       titleText = tr('Legal Information Up to Date');
-                      subtitleText = '${tr("Last updated")}: $updateDateStr';
+                      subtitleText = '';
                       trailingWidget = Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
@@ -389,11 +577,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       );
                     }
 
-
                     return InkWell(
                       onTap: () async {
-                        if (syncFailed && hasUpdates && !isOffline && !isAdmin) {
-                          await _loadData();
+                        if (!hasChecked || !_hasSyncedBefore || _syncHadError || isBackendDown) {
+                          await _handleRefresh();
                         } else {
                           await Navigator.push(
                             context,
@@ -404,14 +591,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             if (AuthService.isAdmin) {
                               await AdminAnalyticsService.refreshPendingCount();
                             }
-                            await _loadData();
+                            await _loadLocalData();
                           }
                         }
                       },
                       borderRadius: BorderRadius.circular(AppRadius.card),
                       child: Container(
                         margin: const EdgeInsets.only(bottom: 14),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         decoration: BoxDecoration(
                           color: bgColor,
                           borderRadius: BorderRadius.circular(AppRadius.card),
@@ -424,6 +611,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
                                     titleText,
@@ -433,16 +621,20 @@ class _HomeScreenState extends State<HomeScreen> {
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
-                                  Text(
-                                    subtitleText,
-                                    style: GoogleFonts.inter(
-                                      color: AppColors.textSecondary,
-                                      fontSize: 11,
+                                  if (subtitleText.isNotEmpty) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      subtitleText,
+                                      style: GoogleFonts.inter(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 11,
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
                             ),
+                            const SizedBox(width: 8),
                             trailingWidget,
                           ],
                         ),
@@ -638,7 +830,7 @@ class _HomeScreenState extends State<HomeScreen> {
           backgroundColor: AppColors.bg,
           body: SafeArea(
             child: RefreshIndicator(
-              onRefresh: _loadData,
+              onRefresh: _handleRefresh,
               color: AppColors.accent,
               backgroundColor: AppColors.surface,
               child: (_loading || lookup == null)
@@ -851,7 +1043,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 12),
                     _legalAwarenessParentCard(),
                     const SizedBox(height: 16),
-                    if (_neverSynced) ...[
+                    if (!_hasSyncedBefore &&
+                        _lastSyncTime == null &&
+                        ConnectivityStatusService.hasCompletedInitialCheck &&
+                        (ConnectivityStatusService.status.value == NetworkStatus.offline ||
+                         ConnectivityStatusService.status.value == NetworkStatus.internetAvailableBackendUnavailable)) ...[
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 20.0),
                         child: Column(

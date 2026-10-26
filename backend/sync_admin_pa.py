@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 try:
@@ -36,8 +38,9 @@ def upload(local, remote):
     with urllib.request.urlopen(req) as resp:
         print('Uploaded', remote, resp.status)
 
+backend_dir = Path(__file__).resolve().parent
 upload(
-    r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\analytics\views.py',
+    str(backend_dir / 'analytics' / 'views.py'),
     '/home/Dinesh03/legalguide/analytics/views.py'
 )
 

@@ -10,6 +10,7 @@ import '../models/law.dart';
 import '../models/legal_matter.dart';
 import '../models/legal_section.dart';
 import '../models/legal_section_version.dart';
+import 'auth_service.dart';
 
 class SqliteLegalDb {
   static const _dbName = 'legalguide_v2.db';
@@ -230,6 +231,8 @@ class SqliteLegalDb {
       'ALTER TABLE sections ADD COLUMN what_you_should_do_hi TEXT',
       'ALTER TABLE sections ADD COLUMN consequences_type TEXT',
       'ALTER TABLE sections ADD COLUMN provision_key TEXT',
+      'ALTER TABLE conversations ADD COLUMN user_id TEXT',
+      'ALTER TABLE chat_messages ADD COLUMN user_id TEXT',
     ];
     for (final sql in migrations) {
       try {
@@ -239,6 +242,15 @@ class SqliteLegalDb {
       }
     }
 
+    // Ensure legacy NULL user_id rows belong to guest so they never bleed into authenticated accounts
+    try {
+      await db.execute("UPDATE conversations SET user_id = 'guest' WHERE user_id IS NULL");
+      await db.execute("UPDATE chat_messages SET user_id = 'guest' WHERE user_id IS NULL");
+      await db.execute(
+        "UPDATE sections SET keywords = REPLACE(REPLACE(keywords, 'laptop,', 'laptop theft,'), ', laptop', ', laptop theft') WHERE section_number LIKE '%303%' AND keywords LIKE '%laptop%'",
+      );
+    } catch (_) {}
+
     // Ensure chat history tables exist during migration/open
     await db.execute('''
       CREATE TABLE IF NOT EXISTS conversations (
@@ -247,7 +259,8 @@ class SqliteLegalDb {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         language TEXT NOT NULL,
-        is_active INTEGER NOT NULL DEFAULT 1
+        is_active INTEGER NOT NULL DEFAULT 1,
+        user_id TEXT
       )
     ''');
 
@@ -262,11 +275,14 @@ class SqliteLegalDb {
         is_user INTEGER NOT NULL,
         is_online INTEGER,
         requires_login INTEGER NOT NULL DEFAULT 0,
-        response_metadata TEXT
+        response_metadata TEXT,
+        user_id TEXT
       )
     ''');
     try {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_messages_conv ON chat_messages(conversation_id, timestamp)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, is_active, updated_at)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id, conversation_id)');
     } catch (_) {}
   }
 
@@ -432,7 +448,8 @@ class SqliteLegalDb {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         language TEXT NOT NULL,
-        is_active INTEGER NOT NULL DEFAULT 1
+        is_active INTEGER NOT NULL DEFAULT 1,
+        user_id TEXT
       )
     ''');
 
@@ -448,12 +465,15 @@ class SqliteLegalDb {
         is_online INTEGER,
         requires_login INTEGER NOT NULL DEFAULT 0,
         response_metadata TEXT,
+        user_id TEXT,
         FOREIGN KEY (conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
       )
     ''');
 
     try {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_messages_conv ON chat_messages(conversation_id, timestamp)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, is_active, updated_at)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id, conversation_id)');
     } catch (_) {}
   }
 
@@ -1322,39 +1342,54 @@ class SqliteLegalDb {
   }
 
   // =========================================================================
-  // CHAT HISTORY & CONVERSATION METHODS
+  // CHAT HISTORY & CONVERSATION METHODS (ACCOUNT ISOLATED)
   // =========================================================================
 
-  static Future<List<Conversation>> getConversations({int limit = 50}) async {
+  static String _resolveEffectiveUserId(String? userId) {
+    final explicit = userId?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final active = AuthService.currentUserId.value?.trim();
+    if (active != null && active.isNotEmpty) return active;
+    return 'guest';
+  }
+
+  static Future<List<Conversation>> getConversations({String? userId, int limit = 50}) async {
     final db = await database;
+    final uid = _resolveEffectiveUserId(userId);
     final rows = await db.query(
       'conversations',
+      where: 'user_id = ?',
+      whereArgs: [uid],
       orderBy: 'updated_at DESC',
       limit: limit,
     );
     return rows.map((r) => Conversation.fromMap(r)).toList();
   }
 
-  static Future<Conversation?> getActiveConversation() async {
+  static Future<Conversation?> getActiveConversation({String? userId}) async {
     final db = await database;
+    final uid = _resolveEffectiveUserId(userId);
     final rows = await db.query(
       'conversations',
-      where: 'is_active = 1',
+      where: 'user_id = ? AND is_active = 1',
+      whereArgs: [uid],
       orderBy: 'updated_at DESC',
       limit: 1,
     );
     if (rows.isNotEmpty) {
       return Conversation.fromMap(rows.first);
     }
-    // Fallback: check most recently updated conversation
+    // Fallback: check most recently updated conversation for this user
     final recent = await db.query(
       'conversations',
+      where: 'user_id = ?',
+      whereArgs: [uid],
       orderBy: 'updated_at DESC',
       limit: 1,
     );
     if (recent.isNotEmpty) {
       final conv = Conversation.fromMap(recent.first);
-      await setActiveConversation(conv.id);
+      await setActiveConversation(conv.id, userId: uid);
       return conv;
     }
     return null;
@@ -1362,43 +1397,73 @@ class SqliteLegalDb {
 
   static Future<void> saveConversation(Conversation conversation) async {
     final db = await database;
+    final uid = _resolveEffectiveUserId(conversation.userId);
+    final map = conversation.toMap();
+    map['user_id'] = uid;
     await db.insert(
       'conversations',
-      conversation.toMap(),
+      map,
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 
-  static Future<void> setActiveConversation(String id) async {
+  static Future<void> setActiveConversation(String id, {String? userId}) async {
     final db = await database;
-    await db.rawUpdate('UPDATE conversations SET is_active = 0');
+    final uid = _resolveEffectiveUserId(userId);
+    await db.rawUpdate('UPDATE conversations SET is_active = 0 WHERE user_id = ?', [uid]);
     if (id.isNotEmpty) {
-      await db.rawUpdate('UPDATE conversations SET is_active = 1 WHERE id = ?', [id]);
+      await db.rawUpdate(
+        'UPDATE conversations SET is_active = 1 WHERE id = ? AND user_id = ?',
+        [id, uid],
+      );
     }
   }
 
-  static Future<void> updateConversationTitle(String id, String newTitle) async {
+  static Future<void> clearActiveConversationForUser({String? userId}) async {
+    try {
+      final db = await database;
+      final uid = _resolveEffectiveUserId(userId);
+      await db.rawUpdate('UPDATE conversations SET is_active = 0 WHERE user_id = ?', [uid]);
+    } catch (_) {}
+  }
+
+  static Future<void> updateConversationTitle(String id, String newTitle, {String? userId}) async {
     final db = await database;
+    final uid = _resolveEffectiveUserId(userId);
     await db.update(
       'conversations',
       {'title': newTitle},
-      where: 'id = ?',
-      whereArgs: [id],
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [id, uid],
     );
   }
 
-  static Future<void> deleteConversation(String id) async {
+  static Future<void> deleteConversation(String id, {String? userId}) async {
     final db = await database;
-    await db.delete('chat_messages', where: 'conversation_id = ?', whereArgs: [id]);
-    await db.delete('conversations', where: 'id = ?', whereArgs: [id]);
+    final uid = _resolveEffectiveUserId(userId);
+    await db.delete(
+      'chat_messages',
+      where: 'conversation_id = ? AND user_id = ?',
+      whereArgs: [id, uid],
+    );
+    await db.delete(
+      'conversations',
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [id, uid],
+    );
   }
 
-  static Future<List<ChatMessage>> getMessagesForConversation(String conversationId, {int limit = 200}) async {
+  static Future<List<ChatMessage>> getMessagesForConversation(
+    String conversationId, {
+    String? userId,
+    int limit = 200,
+  }) async {
     final db = await database;
+    final uid = _resolveEffectiveUserId(userId);
     final rows = await db.query(
       'chat_messages',
-      where: 'conversation_id = ?',
-      whereArgs: [conversationId],
+      where: 'conversation_id = ? AND user_id = ?',
+      whereArgs: [conversationId, uid],
       orderBy: 'timestamp ASC',
       limit: limit,
     );
@@ -1407,17 +1472,20 @@ class SqliteLegalDb {
 
   static Future<void> saveChatMessage(ChatMessage message) async {
     final db = await database;
+    final uid = _resolveEffectiveUserId(message.userId);
+    final map = message.toMap();
+    map['user_id'] = uid;
     await db.insert(
       'chat_messages',
-      message.toMap(),
+      map,
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
-    // Touch conversation updated_at
+    // Touch conversation updated_at for this user
     await db.update(
       'conversations',
       {'updated_at': message.timestamp.toIso8601String()},
-      where: 'id = ?',
-      whereArgs: [message.conversationId],
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [message.conversationId, uid],
     );
   }
 }

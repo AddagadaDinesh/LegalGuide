@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'screens/splash_screen.dart';
+import 'services/app_navigator.dart';
 import 'services/auth_service.dart';
 import 'services/backend_config_service.dart';
 import 'services/locale_service.dart';
@@ -35,6 +36,7 @@ class LegalGuideApp extends StatelessWidget {
       valueListenable: LocaleService.language,
       builder: (context, lang, _) {
         return MaterialApp(
+          navigatorKey: AppNavigator.key,
           title: 'LegalGuide',
           locale: Locale(lang),
           supportedLocales: const [

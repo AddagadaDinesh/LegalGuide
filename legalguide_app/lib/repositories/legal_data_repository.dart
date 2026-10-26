@@ -16,7 +16,12 @@ class LegalDataRepository {
       final delta = await ApiService.fetchDeltaSync(sinceTimestamp: lastSyncStr);
       final applied = await SqliteLegalDb.applyDeltaSync(delta);
       if (applied) {
-        await CacheService.setLastSync(DateTime.now());
+        if (delta['sync_timestamp'] != null) {
+          final serverDt = DateTime.tryParse(delta['sync_timestamp'].toString())?.toLocal();
+          if (serverDt != null) {
+            await CacheService.setLastSync(serverDt);
+          }
+        }
         return true;
       }
     } catch (_) {

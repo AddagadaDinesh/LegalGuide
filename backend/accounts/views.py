@@ -352,9 +352,9 @@ class SavedItemView(APIView):
 class AdminEmailTestView(APIView):
     """
     Controlled diagnostic endpoint for verifying Brevo / transactional email delivery
-    directly from the production backend without creating database users.
+    directly from the backend. Accessible only to authenticated administrators.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminUser]
 
     def post(self, request):
         target_email = request.data.get("email", "").strip().lower()

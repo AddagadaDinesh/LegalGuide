@@ -4,6 +4,7 @@ import '../localization/app_strings.dart';
 import '../models/legal_section.dart';
 import '../repositories/legal_data_repository.dart';
 import '../services/analytics_service.dart';
+import '../services/auth_service.dart';
 import '../services/bookmark_service.dart';
 import '../services/locale_service.dart';
 import '../services/view_count_service.dart';
@@ -32,12 +33,14 @@ class _SavedScreenState extends State<SavedScreen> {
     super.initState();
     AnalyticsService.trackFeature('saved_laws');
     widget.bookmarkVersion.addListener(_loadData);
+    AuthService.currentUserId.addListener(_loadData);
     _loadData();
   }
 
   @override
   void dispose() {
     widget.bookmarkVersion.removeListener(_loadData);
+    AuthService.currentUserId.removeListener(_loadData);
     super.dispose();
   }
 

@@ -147,20 +147,26 @@ class _AiResponseCardState extends State<AiResponseCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Status indicator (Offline / Online / Login hint)
+          // Status indicator (Offline / Online / Login hint / Service Unavailable)
           if (widget.message.requiresLogin)
             _buildStatusBanner(
               icon: Icons.lock_outline_rounded,
               color: const Color(0xFF64748B),
               text: tr('🔒 Log in or create an account for answers beyond app content'),
             )
-          else if (widget.message.isOnline == false)
+          else if (widget.message.isServiceUnavailableFallback)
+            _buildStatusBanner(
+              icon: Icons.cloud_off_rounded,
+              color: const Color(0xFFE67E22),
+              text: tr('⚠️ AI service temporarily unavailable — showing local legal knowledge'),
+            )
+          else if (widget.message.isOfflineFallback || widget.message.isOnline == false)
             _buildStatusBanner(
               icon: Icons.offline_bolt_rounded,
               color: const Color(0xFFF59E0B),
               text: tr('🟠 Offline – Using LegalGuide Knowledge'),
             )
-          else if (widget.message.isOnline == true)
+          else if (widget.message.isOnlineService || widget.message.isOnline == true)
             _buildStatusBanner(
               icon: Icons.cloud_done_rounded,
               color: const Color(0xFF10B981),
@@ -622,8 +628,11 @@ class _AiResponseCardState extends State<AiResponseCard> {
                     if (isPlaying) {
                       TtsService.instance.stop();
                     } else {
+                      final bulletsToSpeak = (_summaryBullets != null && _summaryBullets!.isNotEmpty)
+                          ? _summaryBullets
+                          : null;
                       final completeText = _parsed.buildCompleteTtsText(
-                        summaryBullets: _showSummary ? _summaryBullets : null,
+                        summaryBullets: bulletsToSpeak,
                       );
                       TtsService.instance.speak(completeText, id: _ttsId);
                     }
