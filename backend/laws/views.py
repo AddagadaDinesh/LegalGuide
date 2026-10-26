@@ -87,91 +87,6 @@ class HealthCheckView(APIView):
                     s.provision_key = f"{s.law_id}_{clean}"
                     s.save(update_fields=['provision_key'])
 
-            # Optional Admin & BNS Staging Hooks for Production Setup
-            admin_token_key = None
-            if request.query_params.get("init_admin") == "1":
-                from django.contrib.auth import get_user_model
-                from rest_framework.authtoken.models import Token
-                User = get_user_model()
-                admin_user = User.objects.filter(is_superuser=True).first()
-                if not admin_user:
-                    admin_user = User.objects.create_superuser("admin", "admin@legalguide.org", "LegalAdmin2024!")
-                tok, _ = Token.objects.get_or_create(user=admin_user)
-                admin_token_key = tok.key
-
-            if request.query_params.get("stage_bns_update") == "1":
-                from datetime import date
-                bns = Law.objects.filter(name__icontains="Bharatiya Nyaya Sanhita").first()
-                if bns and not LegalUpdateRecord.objects.filter(section_number="106").exists():
-                    LegalUpdateRecord.objects.create(
-                        law=bns,
-                        act_name=bns.name,
-                        section_number="106",
-                        update_type="amendment",
-                        status="pending_review",
-                        verification_status="verified",
-                        proposed_title="Causing death by negligence",
-                        existing_legal_text=(
-                            "Indian Penal Code, 1860 — Section 304A (Prior Law):\n"
-                            "Whoever causes the death of any person by doing any rash or negligent act not amounting "
-                            "to culpable homicide, shall be punished with imprisonment of either description for a term "
-                            "which may extend to two years, or with fine, or with both.\n\n"
-                            "[Note: Section 106 of the Bharatiya Nyaya Sanhita, 2023 was absent from the LegalGuide database.]"
-                        ),
-                        proposed_legal_text=(
-                            "Section 106. Causing death by negligence.—\n"
-                            "(1) Whoever causes the death of any person by doing any rash or negligent act not amounting "
-                            "to culpable homicide, shall be punished with imprisonment of either description for a term "
-                            "which may extend to five years, and shall also be liable to fine; and if such act is done "
-                            "by a registered medical practitioner while performing medical procedure, he shall be punished "
-                            "with imprisonment of either description for a term which may extend to two years, and shall also be liable to fine.\n\n"
-                            "Explanation.—For the purposes of this sub-section, \"registered medical practitioner\" means a "
-                            "medical practitioner who possesses any medical qualification recognized under the National Medical "
-                            "Commission Act, 2019 and whose name has been entered in the National Medical Register or a "
-                            "State Medical Register under that Act.\n\n"
-                            "(2) [NOT YET IN FORCE] Whoever causes the death of any person by rash and negligent driving of "
-                            "vehicle not amounting to culpable homicide, and escapes without reporting it to a police officer "
-                            "or a Magistrate soon after the incident, shall be punished with imprisonment of either description "
-                            "of a term which may extend to ten years, and shall also be liable to fine.\n"
-                            "[Note: Notification S.O. 850(E) dated 23-02-2024 brought all provisions into force from 01-07-2024 EXCEPT sub-section (2) of Section 106]."
-                        ),
-                        proposed_simple_explanation=(
-                            "Section 106 of the Bharatiya Nyaya Sanhita, 2023 governs causing death by negligence, replacing "
-                            "Section 304A of the Indian Penal Code. Under Section 106(1), which came into force on 1 July 2024, "
-                            "the general punishment for causing death by rash or negligent acts has been increased from 2 years "
-                            "to up to 5 years of imprisonment plus fine. A specific protection is provided for registered medical "
-                            "practitioners performing medical procedures, keeping their maximum imprisonment capped at 2 years. "
-                            "Crucially, the 10-year hit-and-run penalty under Section 106(2) was expressly held in abeyance by "
-                            "Ministry of Home Affairs Notification S.O. 850(E) dated 23-02-2024 and is NOT yet in force."
-                        ),
-                        proposed_punishment=(
-                            "Section 106(1) [In Force]: Imprisonment up to 5 years and fine. "
-                            "Registered medical practitioners performing procedures: Imprisonment up to 2 years and fine. "
-                            "Section 106(2) [Hit & Run - NOT yet commenced]: Imprisonment up to 10 years and fine."
-                        ),
-                        proposed_effective_date=date(2024, 7, 1),
-                        proposed_amendment_info=(
-                            "The Bharatiya Nyaya Sanhita, 2023 (Act No. 45 of 2023), Section 106. "
-                            "Ministry of Home Affairs Notification S.O. 850(E) dated 23-02-2024 commenced Section 106(1) on 01-07-2024 "
-                            "while holding Section 106(2) in abeyance."
-                        ),
-                        commencement_status="Commenced (Sec 106(1)); Sec 106(2) in abeyance",
-                        detected_diff=(
-                            "--- Indian Penal Code, 1860: Section 304A (Prior Law)\n"
-                            "+++ Bharatiya Nyaya Sanhita, 2023: Section 106 (Official Government Gazette Notification)\n"
-                            "@@ -1,3 +1,15 @@\n"
-                            "- Maximum imprisonment: 2 years (or fine, or both) for rash or negligent act causing death.\n"
-                            "- No statutory distinction for medical practitioners performing procedures.\n"
-                            "- No statutory aggravated provision for hit-and-run escape.\n"
-                            "+ Section 106(1) [COMMENCED 01-07-2024]: Punishment increased to up to 5 years imprisonment and fine.\n"
-                            "+ Section 106(1) Proviso [COMMENCED 01-07-2024]: Registered medical practitioners capped at 2 years imprisonment and fine.\n"
-                            "+ Section 106(2) [HELD IN ABEYANCE / NOT IN FORCE]: Up to 10 years imprisonment for hit-and-run escape; specifically excepted by MHA Notification S.O. 850(E)."
-                        ),
-                        source_url="https://www.indiacode.gov.in/handle/123456789/20062",
-                        source_name="India Code & Gazette of India Extraordinary No. 817 (S.O. 850(E))",
-                        source_publication_date=date(2024, 2, 23),
-                    )
-
         except Exception as e:
             db_status = f"error: {str(e)}"
 
@@ -181,8 +96,6 @@ class HealthCheckView(APIView):
             "database": db_status,
             "migrated": migrated,
         }
-        if admin_token_key:
-            resp_data["admin_token"] = admin_token_key
         return Response(resp_data, status=status.HTTP_200_OK)
 
 

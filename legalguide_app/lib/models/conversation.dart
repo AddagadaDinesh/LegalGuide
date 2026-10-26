@@ -5,6 +5,7 @@ class Conversation {
   DateTime updatedAt;
   final String language;
   bool isActive;
+  final String? userId;
 
   Conversation({
     required this.id,
@@ -13,6 +14,7 @@ class Conversation {
     required this.updatedAt,
     required this.language,
     this.isActive = true,
+    this.userId,
   });
 
   Map<String, dynamic> toMap() => {
@@ -22,6 +24,7 @@ class Conversation {
         'updated_at': updatedAt.toIso8601String(),
         'language': language,
         'is_active': isActive ? 1 : 0,
+        if (userId != null) 'user_id': userId,
       };
 
   factory Conversation.fromMap(Map<String, dynamic> map) {
@@ -32,6 +35,7 @@ class Conversation {
       updatedAt: DateTime.tryParse(map['updated_at'] as String? ?? '') ?? DateTime.now(),
       language: map['language'] as String? ?? 'en',
       isActive: (map['is_active'] as int? ?? 1) == 1,
+      userId: map['user_id'] as String?,
     );
   }
 }

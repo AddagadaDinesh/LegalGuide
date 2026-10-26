@@ -59,12 +59,27 @@ class _AssistantPanelState extends State<AssistantPanel> {
   @override
   void initState() {
     super.initState();
+    AuthService.currentUserId.addListener(_onUserChanged);
     if (widget.initialMessages != null) {
       _messages.addAll(widget.initialMessages!);
       _isLoadingHistory = false;
     } else {
       _loadChatHistory();
     }
+  }
+
+
+  void _onUserChanged() {
+    if (!mounted) return;
+    TtsService.instance.stop();
+    _controller.clear();
+    setState(() {
+      _messages.clear();
+      _currentConversation = null;
+      _isLoadingHistory = true;
+      _isSending = false;
+    });
+    _loadChatHistory();
   }
 
   Future<void> _loadChatHistory() async {
@@ -283,6 +298,8 @@ class _AssistantPanelState extends State<AssistantPanel> {
     final text = _controller.text.trim();
     if (text.isEmpty || _isSending) return;
 
+    final sendingUserId = AuthService.currentUserId.value;
+
     AnalyticsService.trackFeature('ai_assistant');
     await TtsService.instance.stop();
 
@@ -299,6 +316,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
           updatedAt: DateTime.now(),
           language: LocaleService.currentLanguage,
           isActive: true,
+          userId: sendingUserId,
         );
       }
     }
@@ -310,6 +328,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
       isUser: true,
       timestamp: DateTime.now(),
       language: LocaleService.currentLanguage,
+      userId: sendingUserId,
     );
 
     // Save immediately so it is not lost even if user closes assistant
@@ -324,29 +343,45 @@ class _AssistantPanelState extends State<AssistantPanel> {
     _controller.clear();
     _scrollToBottom();
 
-    final answer = await AssistantService.ask(text);
-
-    final assistantMessage = ChatMessage(
-      conversationId: conv.id,
-      text: answer.reply,
-      isUser: false,
-      isOnline: answer.isOnline,
-      requiresLogin: answer.requiresLogin,
-      timestamp: DateTime.now(),
-      language: LocaleService.currentLanguage,
-    );
-
-    // Save complete AI response immediately
     try {
-      await ChatHistoryService.instance.saveMessage(assistantMessage);
-    } catch (_) {}
+      final answer = await AssistantService.ask(text);
 
-    if (mounted) {
-      setState(() {
-        _messages.add(assistantMessage);
-        _isSending = false;
-      });
-      _scrollToBottom();
+      // Guard against logout or user switch while request was in-flight
+      if (!mounted || AuthService.currentUserId.value != sendingUserId) {
+        return;
+      }
+
+      final assistantMessage = ChatMessage(
+        conversationId: conv.id,
+        text: answer.reply,
+        isUser: false,
+        isOnline: answer.isOnline,
+        requiresLogin: answer.requiresLogin,
+        responseSource: answer.responseSource.name,
+        timestamp: DateTime.now(),
+        language: LocaleService.currentLanguage,
+        userId: sendingUserId,
+      );
+
+      // Save complete AI response immediately
+      try {
+        await ChatHistoryService.instance.saveMessage(assistantMessage);
+      } catch (_) {}
+
+      if (mounted) {
+        setState(() {
+          _messages.add(assistantMessage);
+        });
+        _scrollToBottom();
+      }
+    } catch (e) {
+      debugPrint('[AssistantPanel] Error sending message: $e');
+    } finally {
+      if (mounted && AuthService.currentUserId.value == sendingUserId) {
+        setState(() {
+          _isSending = false;
+        });
+      }
     }
   }
 
@@ -376,6 +411,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
 
   @override
   void dispose() {
+    AuthService.currentUserId.removeListener(_onUserChanged);
     TtsService.instance.stop();
     _controller.dispose();
     _scrollController.dispose();

@@ -5,8 +5,11 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../repositories/legal_data_repository.dart';
+import 'admin_analytics_service.dart';
 import 'api_service.dart';
+import 'auth_service.dart';
 import 'backend_config_service.dart';
+import 'legal_update_service.dart';
 
 /// Network connectivity states:
 /// 1. [online]: Device has active internet AND backend is reachable with database connected.
@@ -38,6 +41,13 @@ class ConnectivityStatusService {
   static StreamSubscription<List<ConnectivityResult>>? _networkSub;
   static int _checkId = 0;
   static bool _isChecking = false;
+  static bool _hasCompletedInitialCheck = false;
+
+  /// True when the initial connectivity probe has finished executing.
+  static bool get hasCompletedInitialCheck => _hasCompletedInitialCheck;
+
+  @visibleForTesting
+  static set hasCompletedInitialCheck(bool val) => _hasCompletedInitialCheck = val;
 
   static NetworkStatus get currentStatus => status.value;
   static bool get isInternetConnected => status.value != NetworkStatus.offline;
@@ -181,6 +191,7 @@ class ConnectivityStatusService {
     } catch (e, stack) {
       debugPrint('[ConnectivityStatusService] Error during check: $e\n$stack');
     } finally {
+      _hasCompletedInitialCheck = true;
       _isChecking = false;
     }
   }
@@ -305,9 +316,13 @@ class ConnectivityStatusService {
   }
 
   static void _triggerBackgroundSync() {
-    LegalDataRepository.syncAll().catchError((e) {
+    LegalDataRepository.syncAll().then((_) {
+      LegalUpdateService.syncFromServer();
+      if (AuthService.isAdmin) {
+        AdminAnalyticsService.refreshPendingCount();
+      }
+    }).catchError((e) {
       debugPrint('[ConnectivityStatusService] Background sync error: $e');
-      return false;
     });
   }
 

@@ -1,62 +1,56 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../repositories/legal_data_repository.dart';
 import 'api_service.dart';
 import 'auth_service.dart';
+import 'connectivity_status_service.dart';
 import 'locale_service.dart';
 import 'offline_qa_service.dart';
+
+enum AssistantResponseSource {
+  online,
+  serviceUnavailableFallback,
+  offlineFallback,
+}
 
 class AssistantAnswer {
   final String reply;
   final bool isOnline;
   final bool requiresLogin;
-  AssistantAnswer({required this.reply, required this.isOnline, this.requiresLogin = false});
+  final AssistantResponseSource responseSource;
+  final String? failureReason;
+
+  AssistantAnswer({
+    required this.reply,
+    required this.isOnline,
+    this.requiresLogin = false,
+    this.responseSource = AssistantResponseSource.online,
+    this.failureReason,
+  });
 }
 
 class AssistantService {
   static Future<AssistantAnswer> ask(String message) async {
     final token = AuthService.token;
+    final hasInternet = ConnectivityStatusService.isInternetConnected;
 
     if (token == null) {
-      return _offlineAnswer(message, requiresLogin: true);
+      debugPrint('[AssistantService] No auth token present. Using local legal knowledge.');
+      return _offlineAnswer(
+        message,
+        requiresLogin: true,
+        responseSource: hasInternet
+            ? AssistantResponseSource.serviceUnavailableFallback
+            : AssistantResponseSource.offlineFallback,
+        failureReason: 'unauthenticated',
+      );
     }
 
     try {
       final lang = LocaleService.language.value;
-      String langInstruction;
-      if (lang == 'te') {
-        langInstruction =
-            '[CRITICAL REQUIREMENT: The user has selected TELUGU (తెలుగు) as their application language. '
-            'You MUST formulate your entire response in clear, helpful TELUGU (తెలుగు script). '
-            'All section headers MUST be in Telugu:\n'
-            '### త్వరిత సమాధానం (Quick Answer in 2-4 sentences)\n'
-            '### ముఖ్య అంశాలు (Key Points)\n'
-            '### మీరు ఏమి చేయాలి (What You Should Do)\n'
-            '### మీ హక్కులు (Your Rights)\n'
-            '### సంబంధిత చట్టం (Relevant Law)\n'
-            '### మరిన్ని వివరాలు (More Details)\n'
-            'Keep official Act names (e.g., Bharatiya Nyaya Sanhita) recognizable.]';
-      } else if (lang == 'hi') {
-        langInstruction =
-            '[CRITICAL REQUIREMENT: The user has selected HINDI (हिन्दी) as their application language. '
-            'You MUST formulate your entire response in clear, helpful HINDI (हिन्दी script). '
-            'All section headers MUST be in Hindi:\n'
-            '### त्वरित उत्तर (Quick Answer in 2-4 sentences)\n'
-            '### मुख्य बिंदु (Key Points)\n'
-            '### आपको क्या करना चाहिए (What You Should Do)\n'
-            '### आपके अधिकार (Your Rights)\n'
-            '### प्रासंगिक कानून (Relevant Law)\n'
-            '### अधिक विवरण (More Details)\n'
-            'Keep official Act names (e.g., Bharatiya Nyaya Sanhita) recognizable.]';
-      } else {
-        langInstruction =
-            '[Instruction: User language is English. Start with "### Quick Answer" followed by 2-4 direct sentences, '
-            'then add relevant sections: "### Key Points", "### What You Should Do", "### Relevant Law", and "### More Details".]';
-      }
 
-      final contextualMessage =
-          '$langInstruction\n\n'
-          'User Question: $message';
+      debugPrint('[AssistantService] Sending AI chat request (lang: $lang, hasInternet: $hasInternet)');
 
       final response = await http
           .post(
@@ -66,7 +60,7 @@ class AssistantService {
               'Authorization': 'Token $token',
             },
             body: jsonEncode({
-              'message': contextualMessage,
+              'message': message,
               'language': lang,
             }),
           )
@@ -76,23 +70,59 @@ class AssistantService {
         final data = jsonDecode(response.body);
         final reply = data['reply'];
         if (reply is String && reply.trim().isNotEmpty) {
-          return AssistantAnswer(reply: reply, isOnline: true);
+          debugPrint('[AssistantService] Online AI response received successfully (HTTP 200).');
+          return AssistantAnswer(
+            reply: reply,
+            isOnline: true,
+            responseSource: AssistantResponseSource.online,
+          );
         }
       }
-      throw Exception('Assistant request failed (${response.statusCode})');
-    } catch (_) {
-      return _offlineAnswer(message, requiresLogin: false);
+
+      debugPrint(
+        '[AssistantService] Backend response not OK (HTTP ${response.statusCode}). '
+        'Internet available: $hasInternet. Falling back to local knowledge.',
+      );
+      return await _offlineAnswer(
+        message,
+        requiresLogin: false,
+        responseSource: AssistantResponseSource.serviceUnavailableFallback,
+        failureReason: 'HTTP_${response.statusCode}',
+      );
+    } catch (e) {
+      final isOnlineNow = ConnectivityStatusService.isInternetConnected;
+      debugPrint(
+        '[AssistantService] AI request error: ${e.runtimeType}. '
+        'Internet available: $isOnlineNow. Falling back to local knowledge.',
+      );
+
+      return _offlineAnswer(
+        message,
+        requiresLogin: false,
+        responseSource: isOnlineNow
+            ? AssistantResponseSource.serviceUnavailableFallback
+            : AssistantResponseSource.offlineFallback,
+        failureReason: e.runtimeType.toString(),
+      );
     }
   }
 
-  static Future<AssistantAnswer> _offlineAnswer(String message, {required bool requiresLogin}) async {
+  static Future<AssistantAnswer> _offlineAnswer(
+    String message, {
+    required bool requiresLogin,
+    required AssistantResponseSource responseSource,
+    String? failureReason,
+  }) async {
     final sections = await LegalDataRepository.loadSections();
     return AssistantAnswer(
       reply: OfflineQaService.answer(message, sections),
       isOnline: false,
       requiresLogin: requiresLogin,
+      responseSource: responseSource,
+      failureReason: failureReason,
     );
   }
+
 
   /// Generates a concise 3–5 bullet summary ONLY from the already generated answer.
   /// If online and authenticated, calls the dedicated /assistant/summarize/ endpoint.

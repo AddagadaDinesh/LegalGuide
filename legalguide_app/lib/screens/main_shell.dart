@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -11,12 +12,15 @@ import 'home_screen.dart';
 import 'legal_help_screen.dart';
 import 'login_screen.dart';
 import 'saved_screen.dart';
-import 'traffic_rules_screen.dart';
 import '../localization/app_strings.dart';
+import '../repositories/legal_data_repository.dart';
+import '../services/admin_analytics_service.dart';
 import '../services/analytics_service.dart';
+import '../services/app_navigator.dart';
 import '../services/auth_service.dart';
 import '../services/bookmark_service.dart';
 import '../services/connectivity_status_service.dart';
+import '../services/legal_update_service.dart';
 import '../services/locale_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/icon_badge.dart';
@@ -29,19 +33,72 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
   final ValueNotifier<int> _bookmarkVersion = ValueNotifier<int>(0);
   int _savedCount = 0;
+  Timer? _periodicSyncTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    AuthService.sessionVersion.addListener(_onSessionBoundary);
+    AuthService.currentUserId.addListener(_onSessionBoundary);
     BookmarkService.bookmarkVersion.addListener(_onGlobalBookmarkChanged);
     _bookmarkVersion.addListener(_refreshSavedCount);
     _refreshSavedCount();
     ConnectivityStatusService.start();
     AnalyticsService.init();
+
+    // Periodic automatic background synchronization while the app is active (every 15 min)
+    _periodicSyncTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      _performAutoSync();
+    });
+  }
+
+  void _onSessionBoundary() {
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = 0; // Always reset selected tab to Home (index 0)
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Automatic sync on app resume: pull newly published statutory updates without requiring app restart
+      _performAutoSync();
+    }
+  }
+
+  bool _isAutoSyncing = false;
+  DateTime? _lastAutoSyncAttempt;
+
+  Future<void> _performAutoSync() async {
+    if (_isAutoSyncing) return;
+    final now = DateTime.now();
+    if (_lastAutoSyncAttempt != null && now.difference(_lastAutoSyncAttempt!).inSeconds < 45) {
+      return;
+    }
+    _isAutoSyncing = true;
+    _lastAutoSyncAttempt = now;
+
+    if (!ConnectivityStatusService.isInternetConnected) {
+      _isAutoSyncing = false;
+      return;
+    }
+    try {
+      await LegalDataRepository.syncAll();
+      await LegalUpdateService.loadUpdates(forceSync: true);
+      if (AuthService.isAdmin) {
+        await AdminAnalyticsService.refreshPendingCount();
+      }
+    } catch (e) {
+      debugPrint('[MainShell] Auto-sync error: $e');
+    } finally {
+      _isAutoSyncing = false;
+    }
   }
 
   void _onGlobalBookmarkChanged() {
@@ -51,6 +108,10 @@ class _MainShellState extends State<MainShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    AuthService.sessionVersion.removeListener(_onSessionBoundary);
+    AuthService.currentUserId.removeListener(_onSessionBoundary);
+    _periodicSyncTimer?.cancel();
     BookmarkService.bookmarkVersion.removeListener(_onGlobalBookmarkChanged);
     _bookmarkVersion.removeListener(_refreshSavedCount);
     _bookmarkVersion.dispose();
@@ -88,13 +149,6 @@ class _MainShellState extends State<MainShell> {
                 ),
               ),
               const SizedBox(height: 12),
-              _moreTile(
-                sheetContext,
-                Icons.traffic_rounded,
-                const Color(0xFFD97706),
-                tr('Traffic Rules & Fines'),
-                const TrafficRulesScreen(),
-              ),
               _moreTile(
                 sheetContext,
                 Icons.local_police_rounded,
@@ -324,14 +378,16 @@ class _MainShellState extends State<MainShell> {
               onPressed: () async {
                 Navigator.pop(dialogContext);
                 await AuthService.logout();
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      tr('Logged out. You can still browse offline legal content.'),
+                final currentCtx = AppNavigator.key.currentContext;
+                if (currentCtx != null && currentCtx.mounted) {
+                  ScaffoldMessenger.of(currentCtx).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tr('Logged out. You can still browse offline legal content.'),
+                      ),
                     ),
-                  ),
-                );
+                  );
+                }
               },
               child: Text(
                 tr('Log out'),
@@ -690,12 +746,18 @@ class _MainShellState extends State<MainShell> {
                     index: _currentIndex,
                     children: [
                       HomeScreen(
+                        key: ValueKey('home_session_${AuthService.sessionVersion.value}'),
                         onOpenExplore: () => _openTab(1),
                         onOpenAssistant: () => showAssistantPanel(context),
                         bookmarkVersion: _bookmarkVersion,
                       ),
-                      const ExploreLawsScreen(),
-                      SavedScreen(bookmarkVersion: _bookmarkVersion),
+                      ExploreLawsScreen(
+                        key: ValueKey('explore_session_${AuthService.sessionVersion.value}'),
+                      ),
+                      SavedScreen(
+                        key: ValueKey('saved_session_${AuthService.sessionVersion.value}'),
+                        bookmarkVersion: _bookmarkVersion,
+                      ),
                     ],
                   ),
                 ),

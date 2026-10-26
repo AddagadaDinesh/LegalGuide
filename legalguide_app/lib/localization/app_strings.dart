@@ -36,6 +36,10 @@ const _te = <String, String>{
   'Other languages — Coming soon': 'ఇతర భాషలు — త్వరలో వస్తుంది',
   'Online': 'ఆన్లైన్',
   'Offline · Using LegalGuide Knowledge': 'ఆఫ్లైన్ · LegalGuide సమాచారాన్ని ఉపయోగిస్తోంది',
+  '⚠️ AI service temporarily unavailable — showing local legal knowledge':
+      '⚠️ AI సేవ తాత్కాలికంగా అందుబాటులో లేదు — స్థానిక చట్టపరమైన సమాచారాన్ని చూపిస్తోంది',
+  'AI service temporarily unavailable — showing local legal knowledge':
+      'AI సేవ తాత్కాలికంగా అందుబాటులో లేదు — స్థానిక చట్టపరమైన సమాచారాన్ని చూపిస్తోంది',
   'Internet connected · Server unavailable': 'ఇంటర్నెట్ కనెక్ట్ అయింది · సర్వర్ అందుబాటులో లేదు',
   'Server Unavailable': 'సర్వర్ అందుబాటులో లేదు',
   'Server Online': 'సర్వర్ ఆన్‌లైన్',
@@ -701,6 +705,10 @@ const _hi = <String, String>{
   'Other languages — Coming soon': 'अन्य भाषाएं — जल्द ही',
   'Online': 'ऑनलाइन',
   'Offline · Using LegalGuide Knowledge': 'ऑफ़लाइन · LegalGuide ज्ञान का उपयोग हो रहा है',
+  '⚠️ AI service temporarily unavailable — showing local legal knowledge':
+      '⚠️ AI सेवा अस्थायी रूप से अनुपलब्ध है — स्थानीय कानूनी जानकारी दिखा रहा है',
+  'AI service temporarily unavailable — showing local legal knowledge':
+      'AI सेवा अस्थायी रूप से अनुपलब्ध है — स्थानीय कानूनी जानकारी दिखा रहा है',
   'Internet connected · Server unavailable': 'इंटरनेट कनेक्ट है · सर्वर उपलब्ध नहीं है',
   'Server Unavailable': 'सर्वर अनुपलब्ध',
   'Server Online': 'सर्वर ऑनलाइन',

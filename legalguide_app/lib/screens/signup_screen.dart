@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../localization/app_strings.dart';
+import '../services/app_navigator.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import 'login_screen.dart';
@@ -79,7 +80,10 @@ class _SignupScreenState extends State<SignupScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                AppNavigator.resetToHome();
+              },
               child: Text(
                 tr('OK'),
                 style: GoogleFonts.inter(
@@ -92,7 +96,7 @@ class _SignupScreenState extends State<SignupScreen> {
         ),
       );
       if (!mounted) return;
-      Navigator.pop(context, true);
+      AppNavigator.resetToHome();
     } else {
       setState(() => _error = result.error);
     }

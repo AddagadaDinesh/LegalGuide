@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 try:
@@ -36,8 +38,9 @@ def upload(local, remote):
     with urllib.request.urlopen(req) as resp:
         print('Uploaded', remote, resp.status)
 
-upload(r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\assistant\safety.py', '/home/Dinesh03/legalguide/assistant/safety.py')
-upload(r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\assistant\views.py', '/home/Dinesh03/legalguide/assistant/views.py')
+backend_dir = Path(__file__).resolve().parent
+upload(str(backend_dir / 'assistant' / 'safety.py'), '/home/Dinesh03/legalguide/assistant/safety.py')
+upload(str(backend_dir / 'assistant' / 'views.py'), '/home/Dinesh03/legalguide/assistant/views.py')
 
 print('Reloading webapp...')
 req_reload = urllib.request.Request(f'{BASE}/webapps/{DOMAIN}/reload/', headers=AUTH, method='POST')

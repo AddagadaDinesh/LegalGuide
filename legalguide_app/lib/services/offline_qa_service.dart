@@ -30,6 +30,7 @@ enum LegalDomain {
   workplaceSalary,
   criminalViolence,
   drugOffence,
+  digitalDeviceLaws,
   consumer,
   general,
 }
@@ -306,14 +307,35 @@ class OfflineQaService {
       return LegalDomain.traffic;
     }
 
-    // 13. Criminal violence / theft
+    // 13. Digital device / Laptop / Computer laws (IT Act, data privacy, consumer warranty)
+    final hasTheftGrievance = text.contains('stolen') ||
+        text.contains('theft') ||
+        text.contains('robbed') ||
+        text.contains('stealing') ||
+        text.contains('దొంగతనం') ||
+        text.contains('చోరీ') ||
+        text.contains('चोरी');
+    if ((text.contains('laptop') ||
+            text.contains('computer') ||
+            text.contains('digital device') ||
+            text.contains('desktop') ||
+            text.contains('electronic device') ||
+            text.contains('ల్యాప్‌టాప్') ||
+            text.contains('కంప్యూటర్') ||
+            text.contains('लैपटॉप') ||
+            text.contains('कंप्यूटर')) &&
+        !hasTheftGrievance) {
+      return LegalDomain.digitalDeviceLaws;
+    }
+
+    // 14. Criminal violence / theft
     if (text.contains('theft') || text.contains('stolen') || text.contains('robbery') ||
         text.contains('assault') || text.contains('beaten') || text.contains('murder') ||
         text.contains('injury') || text.contains('threat')) {
       return LegalDomain.criminalViolence;
     }
 
-    // 14. Consumer
+    // 15. Consumer
     if (text.contains('consumer') || text.contains('defective') || text.contains('warranty') || text.contains('refund')) {
       return LegalDomain.consumer;
     }
@@ -346,6 +368,28 @@ class OfflineQaService {
 
   /// Calculates section score using ONLY substantive keywords, rejecting spurious matches.
   static double _score(LegalSection section, String queryLower, List<String> queryTokens, LegalDomain domain) {
+    // Criminal sections guard: Theft (BNS 303) and Murder (BNS 103)
+    // should NEVER match unless the query actually contains theft/stolen or murder/kill
+    final secNum = section.sectionNumber.trim();
+    if (secNum == '303' || section.title.toLowerCase().contains('theft')) {
+      final hasTheftIntent = queryLower.contains('theft') ||
+          queryLower.contains('stole') ||
+          queryLower.contains('steal') ||
+          queryLower.contains('rob') ||
+          queryLower.contains('దొంగ') ||
+          queryLower.contains('చోరీ') ||
+          queryLower.contains('चोरी');
+      if (!hasTheftIntent) return 0;
+    }
+    if (secNum == '103' || section.title.toLowerCase().contains('murder')) {
+      final hasMurderIntent = queryLower.contains('murder') ||
+          queryLower.contains('kill') ||
+          queryLower.contains('homicide') ||
+          queryLower.contains('death') ||
+          queryLower.contains('హత్య') ||
+          queryLower.contains('हत्या');
+      if (!hasMurderIntent) return 0;
+    }
     if (domain == LegalDomain.familyMatrimonial) {
       final isFamily = section.lawShortName.contains('HMA') ||
           section.lawName.toLowerCase().contains('marriage') ||
@@ -524,14 +568,31 @@ class OfflineQaService {
     final matches = rank(query, sections, domain: domain);
 
     // If no verified match in domain or query is completely ungrounded
-    if (domain == LegalDomain.general && matches.isEmpty) {
+    if (matches.isEmpty &&
+        domain != LegalDomain.digitalDeviceLaws &&
+        domain != LegalDomain.policeStop &&
+        domain != LegalDomain.wrongChallan &&
+        domain != LegalDomain.policeRefuseFir &&
+        domain != LegalDomain.cyberFraud &&
+        domain != LegalDomain.cybercrimeComplaint &&
+        domain != LegalDomain.arrestRights &&
+        domain != LegalDomain.railway &&
+        domain != LegalDomain.landlordTenant &&
+        domain != LegalDomain.workplaceSalary &&
+        domain != LegalDomain.drugOffence) {
       if (isTe) {
-        return 'ప్రస్తుత లీగల్‌గైడ్ లీగల్ డేటాబేస్ నుండి ఈ ప్రశ్నకు నిర్దిష్ట చట్టపరమైన నిబంధన ధృవీకరించబడలేదు. మీరు నిర్దిష్ట చట్టపరమైన పరిస్థితిని ఎదుర్కొంటుంటే, దయచేసి మరిన్ని వివరాలు అందించండి లేదా అర్హత కలిగిన న్యాయవాదిని సంప్రదించండి.';
+        return 'ప్రస్తుత లీగల్‌గైడ్ ఆఫ్‌లైన్ డేటాబేస్ నుండి ఈ ప్రశ్నకు తగినంత సంబంధిత చట్టపరమైన నిబంధన కనుగొనబడలేదు.\n\n'
+            'ఆఫ్‌లైన్ డేటాబేస్‌లో భారతీయ న్యాయ సంహిత (BNS), భారతీయ నాగరిక్ సురక్ష సంహిత (BNSS), మోటారు వాహనాల చట్టం, వినియోగదారుల రక్షణ మరియు పౌర హక్కులు ఉంటాయి. '
+            'పూర్తి మరియు సమగ్ర సమాధానం కోసం, దయచేసి ఇంటర్నెట్‌కు తిరిగి కనెక్ట్ అవ్వండి.';
       }
       if (isHi) {
-        return 'इस प्रश्न के लिए वर्तमान लीगलगाइड कानूनी डेटाबेस से कोई विशिष्ट प्रावधान सत्यापित नहीं किया जा सका। यदि आप किसी विशिष्ट कानूनी स्थिति का सामना कर रहे हैं, तो कृपया अधिक विवरण प्रदान करें।';
+        return 'वर्तमान लीगलगाइड ऑफ़लाइन डेटाबेस में आपके प्रश्न के लिए पर्याप्त रूप से प्रासंगिक कानूनी प्रावधान नहीं मिल सका।\n\n'
+            'ऑफ़लाइन डेटाबेस में भारतीय न्याय संहिता (BNS), भारतीय नागरिक सुरक्षा संहिता (BNSS), मोटर वाहन अधिनियम, उपभोक्ता संरक्षण और नागरिक अधिकार शामिल हैं। '
+            'विस्तृत और सटीक उत्तर के लिए, कृपया इंटरनेट से पुनः जुड़ें।';
       }
-      return 'No specific provision could be verified from the current LegalGuide legal database for this question. If you are facing a specific legal situation, please provide more details.';
+      return 'The offline LegalGuide database could not find a sufficiently relevant legal provision for your question.\n\n'
+          'The offline database contains core Indian statutes such as the Bharatiya Nyaya Sanhita (BNS), Bharatiya Nagarik Suraksha Sanhita (BNSS), Motor Vehicles Act, Consumer Protection, and citizen rights. '
+          'For a fuller answer regarding this topic, please reconnect to the internet to consult the online AI assistant.';
     }
 
     final rawResponse = _formatSituationResponse(query, domain, matches, isTe, isHi);
@@ -729,9 +790,137 @@ class OfflineQaService {
         return _formatMatrimonialDetailed(matches, isTe, isHi);
       case LegalDomain.traffic:
         return _formatTrafficDetailed(matches, isTe, isHi);
+      case LegalDomain.digitalDeviceLaws:
+        return _formatDigitalDeviceDetailed(isTe, isHi);
       default:
         return _formatGenericSituation(query, domain, matches, isTe, isHi);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Detailed Scenario Generators
+  // ---------------------------------------------------------------------------
+
+  static String _formatDigitalDeviceDetailed(bool isTe, bool isHi) {
+    final buffer = StringBuffer();
+    if (isTe) {
+      buffer.writeln('### త్వరిత సమాధానం');
+      buffer.writeln(
+        'భారతదేశంలో ల్యాప్‌టాప్‌లు మరియు కంప్యూటర్‌లకు సంబంధించిన చట్టాలు ప్రధానంగా ఇన్ఫర్మేషన్ టెక్నాలజీ చట్టం, 2000 (IT Act - అనధికార యాక్సెస్, హ్యాకింగ్, సైబర్ నేరాలు), వినియోగదారుల రక్షణ చట్టం, 2019 (వారంటీ మరియు లోపభూయిష్ట పరికరాలు), డిజిటల్ వ్యక్తిగత డేటా రక్షణ చట్టం, 2023 (వ్యక్తిగత గోప్యత) మరియు ఈ-వ్యర్థాల నిర్వహణ నిబంధనలు, 2022 క్రిందకు వస్తాయి.',
+      );
+      buffer.writeln();
+
+      buffer.writeln('### వివరణ');
+      buffer.writeln('1. **అనధికారిక యాక్సెస్ మరియు సైబర్ భద్రత:** ఇతరుల ల్యాప్‌టాప్‌ను వారి అనుమతి లేకుండా తెరవడం, డేటాను డౌన్‌లోడ్ చేసుకోవడం లేదా హానికరమైన సాఫ్ట్‌వేర్ చొప్పించడం IT చట్టం సెక్షన్ 43 మరియు 66 ప్రకారం శిక్షార్హమైన నేరం.');
+      buffer.writeln('2. **వినియోగదారుల హక్కులు & వారంటీ:** మీరు కొనుగోలు చేసిన ల్యాప్‌టాప్‌లో లోపాలు ఉంటే లేదా కంపెనీ సరైన కారణం లేకుండా వారంటీ తిరస్కరిస్తే, వినియోగదారుల కమిషన్‌లో ఫిర్యాదు చేయవచ్చు.');
+      buffer.writeln('3. **కార్యాలయ ల్యాప్‌టాప్ పర్యవేక్షణ:** కంపెనీ ఇచ్చిన ల్యాప్‌టాప్‌లను సంస్థాగత భద్రత కోసం కంపెనీ పర్యవేక్షించవచ్చు, కానీ ఉద్యోగి వ్యక్తిగత ఖాతాలను ఉల్లంఘించకూడదు.');
+      buffer.writeln('4. **ఈ-వ్యర్థాల బాధ్యతాయుత పారవేయడం:** పాత ల్యాప్‌టాప్‌లను అధికారిక ఈ-వేస్ట్ రీసైక్లర్ల ద్వారా మాత్రమే రీసైకిల్ చేయాలి.');
+      buffer.writeln();
+
+      buffer.writeln('### వర్తించే చట్టం');
+      buffer.writeln('- **ఇన్ఫర్మేషన్ టెక్నాలజీ చట్టం, 2000 — సెక్షన్ 43 & 66** (కంప్యూటర్ వ్యవస్థకు నష్టం కలిగించడం, అనధికార యాక్సెస్ మరియు సైబర్ నేరాలు)');
+      buffer.writeln('- **వినియోగదారుల రక్షణ చట్టం, 2019 — సెక్షన్ 2(9) & 35** (వారంటీ వివాదాలు, లోపభూయిష్ట వస్తువులు మరియు పరిహారం)');
+      buffer.writeln('- **డిజిటల్ వ్యక్తిగత డేటా రక్షణ చట్టం, 2023** (డిజిటల్ పరికరాల్లోని వ్యక్తిగత డేటా రక్షణ)');
+      buffer.writeln('- **భారతీయ సాక్ష్య అధినియమం, 2023 — సెక్షన్ 63** (ఎలక్ట్రానిక్ రికార్డుల చట్టబద్ధమైన ఆమోదం)');
+      buffer.writeln();
+
+      buffer.writeln('### వాస్తవిక ఉదాహరణ');
+      buffer.writeln('**సన్నివేశం:** ఒక వినియోగదారుడు 1 సంవత్సరం వారంటీతో కొనుగోలు చేసిన ల్యాప్‌టాప్ మదర్‌బోర్డ్ 4 నెలలకే పాడైంది. సర్వీస్ సెంటర్ సరైన ఆధారం లేకుండా తిరస్కరించింది.');
+      buffer.writeln();
+      buffer.writeln('**చట్టం ఎలా వర్తిస్తుంది:** వినియోగదారుల రక్షణ చట్టం, 2019 ప్రకారం వారంటీని తిరస్కరించడం సేవా లోపం క్రిందకు వస్తుంది. వినియోగదారుడు నేషనల్ కన్స్యూమర్ హెల్ప్‌లైన్ (1915) ద్వారా లేదా కమిషన్ ద్వారా ఉచిత మరమ్మతు లేదా వాపసు పొందవచ్చు.');
+      buffer.writeln();
+
+      buffer.writeln('### మీరు ఏమి చేయవచ్చు & స్పష్టీకరణ');
+      buffer.writeln('ల్యాప్‌టాప్ చట్టాలకు సంబంధించి మీకు ఏ నిర్దిష్ట అంశంపై సహాయం కావాలి?');
+      buffer.writeln('1. **హ్యాకింగ్ లేదా అనధికారిక యాక్సెస్:** cybercrime.gov.in లేదా 1930 హెల్ప్‌లైన్‌లో ఫిర్యాదు చేయండి.');
+      buffer.writeln('2. **వారంటీ లేదా పరికర లోపం:** consumerhelpline.gov.in లో లేదా 1915 కు కాల్ చేయండి.');
+      buffer.writeln('3. **పోగొట్టుకున్న పరికరం:** స్థానిక పోలీస్ స్టేషన్‌లో మిస్సింగ్ ప్రాపర్టీ రిపోర్ట్ (NCR) నమోదు చేయండి.');
+      buffer.writeln();
+
+      buffer.writeln('### అధికారిక మూలాలు');
+      buffer.writeln('⚖️ **ధృవీకరించబడిన మూలం:** India Code (ఇండియా కోడ్ - indiacode.gov.in) & MeitY');
+      buffer.writeln('📅 **చివరిగా ధృవీకరించబడింది:** ప్రస్తుత చట్టం');
+    } else if (isHi) {
+      buffer.writeln('### त्वरित उत्तर');
+      buffer.writeln(
+        'भारत में लैपटॉप और कंप्यूटर से संबंधित कानून मुख्य रूप से सूचना प्रौद्योगिकी अधिनियम, 2000 (IT Act - अनधिकृत पहुंच, हैकिंग, साइबर अपराध), उपभोक्ता संरक्षण अधिनियम, 2019 (वारंटी और दोषपूर्ण उपकरण), डिजिटल व्यक्तिगत डेटा संरक्षण अधिनियम, 2023 (डेटा गोपनीयता) और ई-कचरा प्रबंधन नियम, 2022 के तहत आते हैं।',
+      );
+      buffer.writeln();
+
+      buffer.writeln('### व्याख्या');
+      buffer.writeln('1. **अनधिकृत पहुंच और साइबर सुरक्षा:** किसी के लैपटॉप को बिना अनुमति खोलना, डेटा कॉपी करना या वायरस डालना आईटी एक्ट की धारा 43 और 66 के तहत दंडनीय अपराध है।');
+      buffer.writeln('2. **उपभोक्ता अधिकार और वारंटी:** खरीदे गए लैपटॉप में निर्माण दोष होने पर या वारंटी सेवा से अनुचित इनकार पर उपभोक्ता आयोग में दावा किया जा सकता है।');
+      buffer.writeln('3. **कंपनी लैपटॉप की निगरानी:** नियोक्ता सुरक्षा और अनुपालन के लिए कंपनी लैपटॉप की निगरानी कर सकते हैं, लेकिन व्यक्तिगत खातों में अवैध हस्तक्षेप नहीं कर सकते।');
+      buffer.writeln('4. **ई-कचरा निपटान:** पुराने लैपटॉप को अधिकृत पुनर्चक्रणकर्ताओं के माध्यम से ही निपटाया जाना चाहिए।');
+      buffer.writeln();
+
+      buffer.writeln('### लागू कानून');
+      buffer.writeln('- **सूचना प्रौद्योगिकी अधिनियम, 2000 — धारा 43 और 66** (कंप्यूटर नुकसान, अनधिकृत डेटा एक्सेस और हैकिंग)');
+      buffer.writeln('- **उपभोक्ता संरक्षण अधिनियम, 2019 — धारा 2(9) और 35** (वारंटी विवाद, दोषपूर्ण उत्पाद और सेवा में कमी)');
+      buffer.writeln('- **डिजिटल व्यक्तिगत डेटा संरक्षण अधिनियम, 2023** (डिजिटल उपकरणों में व्यक्तिगत डेटा की सुरक्षा)');
+      buffer.writeln('- **भारतीय साक्ष्य अधिनियम, 2023 — धारा 63** (अदालत में इलेक्ट्रॉनिक साक्ष्य की स्वीकार्यता)');
+      buffer.writeln();
+
+      buffer.writeln('### व्यावहारिक उदाहरण');
+      buffer.writeln('**स्थिति:** एक छात्र ने वारंटी के साथ नया लैपटॉप खरीदा। 4 महीने बाद डिस्प्ले खराब हो गया, लेकिन सर्विस सेंटर ने बिना उचित जांच वारंटी देने से मना कर दिया।');
+      buffer.writeln();
+      buffer.writeln('**कानून कैसे लागू होता है:** उपभोक्ता संरक्षण अधिनियम, 2019 के तहत वैध वारंटी का अनुचित इनकार सेवा में कमी है। छात्र राष्ट्रीय उपभोक्ता हेल्पलाइन (1915) पर शिकायत दर्ज कर मरम्मत या रिफंड पा सकता है।');
+      buffer.writeln();
+
+      buffer.writeln('### आप क्या कर सकते हैं और स्पष्टीकरण');
+      buffer.writeln('लैपटॉप कानूनों के संबंध में आपको किस विशिष्ट पहलू पर सहायता चाहिए?');
+      buffer.writeln('1. **हैकिंग या अनधिकृत डेटा एक्सेस:** cybercrime.gov.in या हेल्पलाइन 1930 पर रिपोर्ट करें।');
+      buffer.writeln('2. **वारंटी या दोषपूर्ण डिवाइस विवाद:** consumerhelpline.gov.in पर या 1915 डायल करें।');
+      buffer.writeln('3. **खोया हुआ लैपटॉप:** नजदीकी पुलिस स्टेशन में गुमशुदगी रिपोर्ट (NCR) दर्ज कराएं।');
+      buffer.writeln();
+
+      buffer.writeln('### आधिकारिक स्रोत');
+      buffer.writeln('⚖️ **सत्यापित स्रोत:** India Code (indiacode.gov.in) और MeitY');
+      buffer.writeln('📅 **अंतिम सत्यापन:** वर्तमान');
+    } else {
+      buffer.writeln('### Quick Answer');
+      buffer.writeln(
+        'In India, laws governing laptops and computers encompass four primary legal areas: the **Information Technology Act, 2000 (IT Act)** (addressing unauthorized access, data compromise, and cyber offences), the **Consumer Protection Act, 2019** (protecting buyers regarding warranty, defective hardware, and repair services), the **Digital Personal Data Protection Act, 2023 (DPDP Act)** (safeguarding personal data stored on digital devices), and the **E-Waste (Management) Rules, 2022** (environmentally sound recycling).',
+      );
+      buffer.writeln();
+
+      buffer.writeln('### Explanation');
+      buffer.writeln('1. **Unauthorized Access & Hacking:** Accessing someone else\'s laptop, downloading or copying sensitive files without owner permission, or introducing malware/keyloggers is a punishable civil contravention and criminal offence under Sections 43 and 66 of the IT Act, punishable with up to 3 years imprisonment or fine up to ₹5 lakh.');
+      buffer.writeln('2. **Consumer Rights & Warranty:** When purchasing a laptop, consumers are legally protected against manufacturing defects, deceptive specifications, and arbitrary warranty denial. Refusing to repair or replace a defective device during the warranty period constitutes a deficiency of service under the Consumer Protection Act, 2019.');
+      buffer.writeln('3. **Workplace vs. Personal Devices:** Employers may monitor company-provided laptops under written IT security policies, but cannot intercept personal accounts or conduct unauthorized surveillance on employee-owned (BYOD) devices without explicit consent.');
+      buffer.writeln('4. **Digital Evidence:** Files, logs, emails, and screenshots stored on laptops can be submitted as valid legal evidence in Indian courts under Section 63 of the Bharatiya Sakshya Adhiniyam, 2023 (BSA).');
+      buffer.writeln('5. **E-Waste Disposal:** Under the E-Waste (Management) Rules, discarded laptops must be handed over to authorized recyclers or manufacturer buyback collection centres rather than disposed of in municipal trash.');
+      buffer.writeln();
+
+      buffer.writeln('### Applicable Law');
+      buffer.writeln('- **Information Technology Act, 2000 — Section 43 & Section 66** (Penalty for unauthorized access, downloading data, damage to computer system, and cyber hacking)');
+      buffer.writeln('- **Information Technology Act, 2000 — Section 66C & Section 66E** (Identity impersonation and violation of bodily privacy via webcams/screens)');
+      buffer.writeln('- **Consumer Protection Act, 2019 — Section 2(9) & Section 35** (Consumer rights, defective hardware remedy, and unfair trade practices)');
+      buffer.writeln('- **Digital Personal Data Protection Act, 2023** (Safeguarding personal data and privacy on digital devices)');
+      buffer.writeln('- **Bharatiya Sakshya Adhiniyam, 2023 — Section 63** (Admissibility of electronic records and computer outputs in legal proceedings)');
+      buffer.writeln('- **E-Waste (Management) Rules, 2022** (Extended Producer Responsibility and proper disposal of electronic devices)');
+      buffer.writeln();
+
+      buffer.writeln('### Real-Life Example');
+      buffer.writeln('**Situation:** A college student bought a new laptop with a 1-year warranty. Within 3 months, the device repeatedly crashed due to a defective motherboard. The authorized brand service centre refused warranty repair, claiming arbitrary "user negligence" without technical inspection proof.');
+      buffer.writeln();
+      buffer.writeln('**How the law applies:** Under the Consumer Protection Act, 2019, arbitrary refusal to honor manufacturer warranty constitutes an unfair trade practice and deficiency of service. The student can issue a formal notice, lodge a grievance on the National Consumer Helpline (consumerhelpline.gov.in or dial 1915), or file an e-daakhil complaint before the District Consumer Commission to obtain free repair, replacement, or refund with compensation.');
+      buffer.writeln();
+
+      buffer.writeln('### Practical Steps & Clarifications');
+      buffer.writeln('What specific aspect of laptop laws do you need assistance with?');
+      buffer.writeln('1. **Unauthorized Access, Hacking, or Privacy Invasion:** File a complaint on the National Cyber Crime Reporting Portal (cybercrime.gov.in) or call helpline **1930**.');
+      buffer.writeln('2. **Defective Device, Warranty Dispute, or Repair Refusal:** Call National Consumer Helpline **1915** or file a grievance on consumerhelpline.gov.in.');
+      buffer.writeln('3. **Lost or Misplaced Device:** File an immediate police missing property report (NCR) with invoice and serial/MAC number.');
+      buffer.writeln('4. **Workplace Device Monitoring:** Review your employer\'s acceptable use policy and employment contract.');
+      buffer.writeln();
+
+      buffer.writeln('### Official Sources');
+      buffer.writeln('⚖️ **Verified Source:** India Code (indiacode.gov.in) — IT Act 2000, Consumer Protection Act 2019 & Ministry of Electronics and Information Technology (MeitY)');
+      buffer.writeln('📅 **Last Verified:** Current');
+    }
+
+    return buffer.toString().trim();
   }
 
   // ---------------------------------------------------------------------------
@@ -1323,7 +1512,47 @@ class OfflineQaService {
     bool isTe,
     bool isHi,
   ) {
+    if (matches.isEmpty) {
+      if (isTe) {
+        return 'ప్రస్తుత లీగల్‌గైడ్ ఆఫ్‌లైన్ డేటాబేస్ నుండి ఈ ప్రశ్నకు తగినంత సంబంధిత చట్టపరమైన నిబంధన కనుగొనబడలేదు.\n\n'
+            'ఆఫ్‌లైన్ డేటాబేస్‌లో భారతీయ న్యాయ సంహిత (BNS), భారతీయ నాగరిక్ సురక్ష సంహిత (BNSS), మోటారు వాహనాల చట్టం, వినియోగదారుల రక్షణ మరియు పౌర హక్కులు ఉంటాయి. '
+            'పూర్తి మరియు సమగ్ర సమాధానం కోసం, దయచేసి ఇంటర్నెట్‌కు తిరిగి కనెక్ట్ అవ్వండి.';
+      }
+      if (isHi) {
+        return 'वर्तमान लीगलगाइड ऑफ़लाइन डेटाबेस में आपके प्रश्न के लिए पर्याप्त रूप से प्रासंगिक कानूनी प्रावधान नहीं मिल सका।\n\n'
+            'ऑफ़लाइन डेटाबेस में भारतीय न्याय संहिता (BNS), भारतीय नागरिक सुरक्षा संहिता (BNSS), मोटर वाहन अधिनियम, उपभोक्ता संरक्षण और नागरिक अधिकार शामिल हैं। '
+            'विस्तृत और सटीक उत्तर के लिए, कृपया इंटरनेट से पुनः जुड़ें।';
+      }
+      return 'The offline LegalGuide database could not find a sufficiently relevant legal provision for your question.\n\n'
+          'The offline database contains core Indian statutes such as the Bharatiya Nyaya Sanhita (BNS), Bharatiya Nagarik Suraksha Sanhita (BNSS), Motor Vehicles Act, Consumer Protection, and citizen rights. '
+          'For a fuller answer regarding this topic, please reconnect to the internet to consult the online AI assistant.';
+    }
+
     final primary = matches.first;
+    final queryTokens = _tokenize(query);
+    final primaryTitle = primary.title.toLowerCase();
+    final primaryKeywords = primary.keywords.toLowerCase();
+    final primaryExpl = primary.simpleExplanation.toLowerCase();
+    final hasDirectOverlap = queryTokens.any(
+      (t) => primaryTitle.contains(t) || primaryKeywords.contains(t) || primaryExpl.contains(t),
+    );
+
+    if (!hasDirectOverlap) {
+      if (isTe) {
+        return 'ప్రస్తుత లీగల్‌గైడ్ ఆఫ్‌లైన్ డేటాబేస్ నుండి ఈ ప్రశ్నకు తగినంత సంబంధిత చట్టపరమైన నిబంధన కనుగొనబడలేదు.\n\n'
+            'ఆఫ్‌లైన్ డేటాబేస్‌లో భారతీయ న్యాయ సంహిత (BNS), భారతీయ నాగరిక్ సురక్ష సంహిత (BNSS), మోటారు వాహనాల చట్టం, వినియోగదారుల రక్షణ మరియు పౌర హక్కులు ఉంటాయి. '
+            'పూర్తి మరియు సమగ్ర సమాధానం కోసం, దయచేసి ఇంటర్నెట్‌కు తిరిగి కనెక్ట్ అవ్వండి.';
+      }
+      if (isHi) {
+        return 'वर्तमान लीगलगाइड ऑफ़लाइन डेटाबेस में आपके प्रश्न के लिए पर्याप्त रूप से प्रासंगिक कानूनी प्रावधान नहीं मिल सका।\n\n'
+            'ऑफ़लाइन डेटाबेस में भारतीय न्याय संहिता (BNS), भारतीय नागरिक सुरक्षा संहिता (BNSS), मोटर वाहन अधिनियम, उपभोक्ता संरक्षण और नागरिक अधिकार शामिल हैं। '
+            'विस्तृत और सटीक उत्तर के लिए, कृपया इंटरनेट से पुनः जुड़ें।';
+      }
+      return 'The offline LegalGuide database could not find a sufficiently relevant legal provision for your question.\n\n'
+          'The offline database contains core Indian statutes such as the Bharatiya Nyaya Sanhita (BNS), Bharatiya Nagarik Suraksha Sanhita (BNSS), Motor Vehicles Act, Consumer Protection, and citizen rights. '
+          'For a fuller answer regarding this topic, please reconnect to the internet to consult the online AI assistant.';
+    }
+
     final buffer = StringBuffer();
 
     buffer.writeln('### Quick Answer');

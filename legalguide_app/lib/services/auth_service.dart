@@ -4,8 +4,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'admin_analytics_service.dart';
 import 'api_service.dart';
+import 'app_navigator.dart';
 import 'bookmark_service.dart';
+import 'chat_history_service.dart';
 
 class AuthResult {
   final bool success;
@@ -35,6 +38,9 @@ class AuthService {
   static final ValueNotifier<String?> currentRole = ValueNotifier<String?>(null);
   static final ValueNotifier<String?> currentUserId = ValueNotifier<String?>(null);
 
+  /// Increments whenever an authentication session changes (login or logout).
+  static final ValueNotifier<int> sessionVersion = ValueNotifier<int>(0);
+
   static String? get token => _token;
   static bool get isLoggedIn => _token != null;
 
@@ -52,6 +58,9 @@ class AuthService {
     currentUserId.value = storedUserId;
 
     await BookmarkService.initForUser(storedUserId);
+    if (storedUserId != null) {
+      await ChatHistoryService.instance.onUserLoggedIn(storedUserId);
+    }
 
     if (_token != null) {
       BookmarkService.syncWithServer();
@@ -171,10 +180,25 @@ class AuthService {
         if (data != null && data['token'] != null) {
           _token = data['token'] as String;
           final userObj = data['user'] as Map<String, dynamic>? ?? {};
-          final username = (userObj['username'] as String?) ?? body['username'] ?? '';
+          final rawUsername = (userObj['username'] as String?) ?? body['username'] ?? '';
+          final username = rawUsername.trim();
           final role = (userObj['role'] as String? ?? 'USER').toUpperCase().trim();
           final rawId = userObj['id'];
-          final userId = rawId != null ? rawId.toString() : (username.isNotEmpty ? username : 'user_default');
+
+          String? resolvedUserId;
+          if (rawId != null && rawId.toString().trim().isNotEmpty) {
+            resolvedUserId = rawId.toString().trim();
+          } else if (username.isNotEmpty) {
+            resolvedUserId = 'user_$username';
+          }
+
+          if (resolvedUserId == null || resolvedUserId.isEmpty) {
+            return AuthResult(
+              success: false,
+              error: 'Authentication failed: Server did not provide a valid user identity.',
+            );
+          }
+          final userId = resolvedUserId;
 
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(_tokenKey, _token!);
@@ -184,8 +208,10 @@ class AuthService {
           currentUsername.value = username;
           currentRole.value = role;
           currentUserId.value = userId;
+          sessionVersion.value++;
 
           await BookmarkService.onUserLoggedIn(userId);
+          await ChatHistoryService.instance.onUserLoggedIn(userId);
 
           // Robust, null-safe parsing of email delivery status
           bool? emailSent;
@@ -255,10 +281,13 @@ class AuthService {
 
   static Future<void> logout() async {
     final currentToken = _token;
+    final previousUserId = currentUserId.value;
+
     _token = null;
     currentUsername.value = null;
     currentRole.value = null;
     currentUserId.value = null;
+    sessionVersion.value++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenKey);
     await prefs.remove(_usernameKey);
@@ -266,6 +295,13 @@ class AuthService {
     await prefs.remove(_userIdKey);
 
     await BookmarkService.onUserLoggedOut();
+    try {
+      await ChatHistoryService.instance.onUserLoggedOut(userId: previousUserId);
+    } catch (_) {}
+    AdminAnalyticsService.refreshPendingCount();
+
+    // Reset app navigation stack and transient UI state to Home
+    AppNavigator.resetToHome();
     if (currentToken != null) {
       try {
         await http.post(

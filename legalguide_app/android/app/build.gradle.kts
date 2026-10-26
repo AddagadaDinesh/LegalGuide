@@ -67,9 +67,10 @@ android {
 tasks.matching { it.name.startsWith("packageRelease") || it.name.startsWith("validateSigningRelease") }.configureEach {
     doFirst {
         val releaseConfig = android.signingConfigs.getByName("release")
-        if (releaseConfig.storeFile == null || !releaseConfig.storeFile!!.exists()) {
+        val storeFile = releaseConfig.storeFile
+        if (storeFile == null || !storeFile.exists() || releaseConfig.keyAlias.isNullOrBlank() || releaseConfig.storePassword.isNullOrBlank() || releaseConfig.keyPassword.isNullOrBlank()) {
             throw GradleException(
-                "CRITICAL ERROR: Permanent release signing keystore is missing or not configured in android/key.properties. " +
+                "CRITICAL ERROR: Permanent release signing configuration is missing or invalid in android/key.properties. " +
                 "LegalGuide release builds must be signed with the permanent release keystore and will never fall back to debug signing."
             )
         }

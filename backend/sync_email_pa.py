@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 try:
@@ -36,12 +38,13 @@ def upload(local, remote):
     with urllib.request.urlopen(req) as resp:
         print('Uploaded', remote, resp.status)
 
+backend_dir = Path(__file__).resolve().parent
 files_to_upload = [
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\accounts\models.py', '/home/Dinesh03/legalguide/accounts/models.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\accounts\migrations\0005_userprofile_welcome_email_sent_and_more.py', '/home/Dinesh03/legalguide/accounts/migrations/0005_userprofile_welcome_email_sent_and_more.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\accounts\email_service.py', '/home/Dinesh03/legalguide/accounts/email_service.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\accounts\serializers.py', '/home/Dinesh03/legalguide/accounts/serializers.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\accounts\views.py', '/home/Dinesh03/legalguide/accounts/views.py'),
+    (str(backend_dir / 'accounts' / 'models.py'), '/home/Dinesh03/legalguide/accounts/models.py'),
+    (str(backend_dir / 'accounts' / 'migrations' / '0005_userprofile_welcome_email_sent_and_more.py'), '/home/Dinesh03/legalguide/accounts/migrations/0005_userprofile_welcome_email_sent_and_more.py'),
+    (str(backend_dir / 'accounts' / 'email_service.py'), '/home/Dinesh03/legalguide/accounts/email_service.py'),
+    (str(backend_dir / 'accounts' / 'serializers.py'), '/home/Dinesh03/legalguide/accounts/serializers.py'),
+    (str(backend_dir / 'accounts' / 'views.py'), '/home/Dinesh03/legalguide/accounts/views.py'),
 ]
 
 for local, remote in files_to_upload:

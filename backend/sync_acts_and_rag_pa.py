@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 try:
@@ -39,15 +41,16 @@ def upload(local, remote):
     except Exception as e:
         print('Upload failed for', remote, ':', e, flush=True)
 
+backend_dir = Path(__file__).resolve().parent
 files_to_upload = [
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\laws\models.py', '/home/Dinesh03/legalguide/laws/models.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\laws\views.py', '/home/Dinesh03/legalguide/laws/views.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\laws\serializers.py', '/home/Dinesh03/legalguide/laws/serializers.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\laws\migrations\0008_legalsection_consequences_type_and_more.py', '/home/Dinesh03/legalguide/laws/migrations/0008_legalsection_consequences_type_and_more.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\laws\migrations\0009_legalsection_provision_key_and_more.py', '/home/Dinesh03/legalguide/laws/migrations/0009_legalsection_provision_key_and_more.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\assistant\safety.py', '/home/Dinesh03/legalguide/assistant/safety.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\assistant\views.py', '/home/Dinesh03/legalguide/assistant/views.py'),
-    (r'c:\Users\dines\OneDrive\Desktop\Court sessions Project\LegalGuide\backend\analytics\views.py', '/home/Dinesh03/legalguide/analytics/views.py'),
+    (str(backend_dir / 'laws' / 'models.py'), '/home/Dinesh03/legalguide/laws/models.py'),
+    (str(backend_dir / 'laws' / 'views.py'), '/home/Dinesh03/legalguide/laws/views.py'),
+    (str(backend_dir / 'laws' / 'serializers.py'), '/home/Dinesh03/legalguide/laws/serializers.py'),
+    (str(backend_dir / 'laws' / 'migrations' / '0008_legalsection_consequences_type_and_more.py'), '/home/Dinesh03/legalguide/laws/migrations/0008_legalsection_consequences_type_and_more.py'),
+    (str(backend_dir / 'laws' / 'migrations' / '0009_legalsection_provision_key_and_more.py'), '/home/Dinesh03/legalguide/laws/migrations/0009_legalsection_provision_key_and_more.py'),
+    (str(backend_dir / 'assistant' / 'safety.py'), '/home/Dinesh03/legalguide/assistant/safety.py'),
+    (str(backend_dir / 'assistant' / 'views.py'), '/home/Dinesh03/legalguide/assistant/views.py'),
+    (str(backend_dir / 'analytics' / 'views.py'), '/home/Dinesh03/legalguide/analytics/views.py'),
 ]
 
 for local, remote in files_to_upload:
