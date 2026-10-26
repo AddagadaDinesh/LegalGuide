@@ -40,7 +40,7 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
   // Admin review pipeline (only for authenticated admin)
   List<AdminPendingUpdateRecord> _adminUpdates = [];
   bool _loadingAdmin = false;
-  String _selectedFilter = 'PENDING'; // 'ALL', 'PENDING', 'APPROVED', 'PUBLISHED', 'REJECTED'
+  String _selectedFilter = 'PENDING'; // 'ALL', 'PENDING', 'APPROVED', 'REJECTED'
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   bool _isProcessingAction = false;
@@ -80,7 +80,7 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
   Future<void> _loadAdminUpdates() async {
     if (!AuthService.isAdmin) return;
     setState(() => _loadingAdmin = true);
-    final result = await AdminAnalyticsService.fetchLegalUpdates();
+    final result = await AdminAnalyticsService.fetchLegalUpdates(days: 15, reviewOnly: true);
     final lastUpdatedTime = await LegalUpdateService.getLastUpdatedDateTime();
     if (!mounted) return;
     setState(() {
@@ -94,12 +94,20 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
     await AdminAnalyticsService.refreshPendingCount();
   }
 
+  /// Update records eligible for the review interface:
+  /// 1. Must be within the 15-day retention period (based on detectedAt).
+  /// 2. Must belong to the review statuses represented by this section (Pending, Approved, Rejected).
+  /// Published updates are excluded.
+  List<AdminPendingUpdateRecord> get _reviewUpdates {
+    return _adminUpdates.where((u) => u.isWithinRetention() && u.isReviewStatus).toList();
+  }
+
   List<AdminPendingUpdateRecord> get _filteredAdminUpdates {
-    return _adminUpdates.where((u) {
+    final baseList = _reviewUpdates;
+    return baseList.where((u) {
       // Status filter
       if (_selectedFilter == 'PENDING' && !u.isPending) return false;
       if (_selectedFilter == 'APPROVED' && !u.isApproved) return false;
-      if (_selectedFilter == 'PUBLISHED' && !u.isPublished) return false;
       if (_selectedFilter == 'REJECTED' && !u.isRejected) return false;
 
       // Search filter
@@ -467,7 +475,7 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
   // ─────────────────────────────────────────────────────────
 
   Widget _buildAdminLayout() {
-    final pendingCount = _adminUpdates.where((u) => u.isPending).length;
+    final pendingCount = _reviewUpdates.where((u) => u.isPending).length;
     final publishedCount = _publishedUpdates.length;
 
     return DefaultTabController(
@@ -614,11 +622,11 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
       return const Center(child: CircularProgressIndicator(color: Color(0xFF6366F1)));
     }
 
-    final all = _adminUpdates;
-    final pendingCount = all.where((u) => u.isPending).length;
-    final approvedCount = all.where((u) => u.isApproved).length;
-    final publishedCount = all.where((u) => u.isPublished).length;
-    final rejectedCount = all.where((u) => u.isRejected).length;
+    final eligible = _reviewUpdates;
+    final allCount = eligible.length;
+    final pendingCount = eligible.where((u) => u.isPending).length;
+    final approvedCount = eligible.where((u) => u.isApproved).length;
+    final rejectedCount = eligible.where((u) => u.isRejected).length;
     final filtered = _filteredAdminUpdates;
 
     return ListView(
@@ -700,13 +708,13 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
         ),
         const SizedBox(height: 12),
 
-        // Status Filter Chips
+        // Status Filter Chips (All, Pending, Approved, Rejected)
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
               _buildFilterChip(
-                label: '${tr("ALL")} (${all.length})',
+                label: '${tr("ALL")} ($allCount)',
                 isSelected: _selectedFilter == 'ALL',
                 onTap: () => setState(() => _selectedFilter = 'ALL'),
               ),
@@ -723,13 +731,6 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
                 isSelected: _selectedFilter == 'APPROVED',
                 badgeColor: const Color(0xFF3B82F6),
                 onTap: () => setState(() => _selectedFilter = 'APPROVED'),
-              ),
-              const SizedBox(width: 8),
-              _buildFilterChip(
-                label: '${tr("PUBLISHED")} ($publishedCount)',
-                isSelected: _selectedFilter == 'PUBLISHED',
-                badgeColor: const Color(0xFF10B981),
-                onTap: () => setState(() => _selectedFilter = 'PUBLISHED'),
               ),
               const SizedBox(width: 8),
               _buildFilterChip(
@@ -772,6 +773,7 @@ class _LegalUpdatesScreenState extends State<LegalUpdatesScreen> {
                                   : _selectedFilter == 'REJECTED'
                                       ? tr('No rejected legal updates in archive.')
                                       : tr('No legal updates found matching the selected filter.'),
+
                   textAlign: TextAlign.center,
                   style: GoogleFonts.inter(color: const Color(0xFFCBD5E1), fontSize: 14, fontWeight: FontWeight.w600),
                 ),

@@ -441,18 +441,19 @@ class AdminUserListView(APIView):
         if target.id == request.user.id or target.username.strip().lower() == request.user.username.strip().lower():
             return Response({"error": "You cannot delete your own admin account."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Requirement 8: Preserve Dinesh_Admin primary account
+        # Requirement 8: Preserve Dinesh_Admin primary account — this is the SOLE hard-coded
+        # primary-admin guard. All other deletion decisions are based on role/count logic below.
         if target.username.strip().lower() == "dinesh_admin":
             return Response({"error": "Cannot delete primary administrator account (Dinesh_Admin)."}, status=status.HTTP_400_BAD_REQUEST)
 
         target_profile = getattr(target, "profile", None)
         target_is_admin = bool(target.is_staff or target.is_superuser or (target_profile and target_profile.role == "ADMIN"))
 
-        # Superuser account cannot be deleted
-        if target.is_superuser:
-            return Response({"error": "Cannot delete primary administrator account."}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Requirement 8: Do not allow the last administrator to be deleted or removed
+        # Requirement 8: Do not allow the last administrator to be deleted or removed.
+        # Note: We deliberately do NOT blanket-protect all superuser accounts here —
+        # only Dinesh_Admin is the designated primary admin (protected above by name).
+        # A mistakenly-created superuser account (e.g. 'admin') can be deleted as long as
+        # Dinesh_Admin still exists, ensuring there is always at least one admin remaining.
         if target_is_admin:
             admin_count = User.objects.filter(
                 models.Q(is_staff=True) | models.Q(is_superuser=True) | models.Q(profile__role="ADMIN")
@@ -463,9 +464,12 @@ class AdminUserListView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        # Admin policy: deleting another administrator requires superuser privileges
-        if target_is_admin and not request.user.is_superuser:
-            return Response({"error": "Cannot delete administrator accounts without superuser privileges."}, status=status.HTTP_403_FORBIDDEN)
+        # Admin policy: deleting another administrator account requires the requesting user
+        # to be an administrator with staff or superuser privileges.
+        # This allows Dinesh_Admin (is_staff=True) to delete other admin accounts.
+        requester_is_elevated = request.user.is_superuser or request.user.is_staff
+        if target_is_admin and not requester_is_elevated:
+            return Response({"error": "Cannot delete administrator accounts without administrator privileges."}, status=status.HTTP_403_FORBIDDEN)
 
         deleted_username = target.username
         deleted_email = target.email or ""

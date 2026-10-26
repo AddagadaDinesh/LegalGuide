@@ -1,4 +1,4 @@
-﻿# Miscellaneous
+# Miscellaneous
 *.class
 *.log
 *.pyc
@@ -54,4 +54,4 @@ key.properties
 *.jks
 **/*.jks
 *.keystore
-**/*.keystore
+**/*.keystore

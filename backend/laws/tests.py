@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, timedelta
+from django.utils import timezone
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
@@ -97,6 +98,9 @@ class LegalUpdateWorkflowTests(TestCase):
         res_pub = self.client.get("/api/legal-updates/")
         self.assertEqual(res_pub.status_code, status.HTTP_200_OK)
         self.assertEqual(res_pub.data["count"], 0)
+        self.assertIn("last_updated", res_pub.data)
+        self.assertIsNone(res_pub.data["last_updated"])
+
 
     def test_2_unauthenticated_or_non_admin_cannot_approve_or_publish(self):
         """Only authenticated administrators can approve or publish updates."""
@@ -259,6 +263,9 @@ class LegalUpdateWorkflowTests(TestCase):
         self.assertEqual(client_updates.status_code, status.HTTP_200_OK)
         self.assertEqual(client_updates.data["count"], 1)
         self.assertEqual(client_updates.data["updates"][0]["affected_section"], "106")
+        self.assertIn("last_updated", client_updates.data)
+        self.assertIsNotNone(client_updates.data["last_updated"])
+
 
     def test_6_rejected_updates_never_reach_users_and_cannot_be_published(self):
         """Rejected updates must NEVER reach users or be published to canonical database."""
@@ -659,5 +666,323 @@ class LegalUpdateWorkflowTests(TestCase):
         historical = LegalSectionVersion.objects.filter(section=existing_sec, version=1).first()
         self.assertIsNotNone(historical)
         self.assertEqual(historical.legal_text, "Original culpable homicide text")
+
+    def test_15_admin_legal_updates_enriched_details_and_search(self):
+        """
+        Verify that:
+        1. /api/admin/legal-updates/ provides comprehensive law details, category, jurisdiction,
+           verification notes, and change reason.
+        2. Status filtering and search query filters work accurately.
+        3. Unauthenticated requests are rejected.
+        """
+        # Create test records
+        record_1 = LegalUpdateRecord.objects.create(
+            law=self.law,
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="106",
+            update_type="amendment",
+            status="pending_review",
+            verification_status="verified",
+            proposed_title="Causing death by negligence",
+            proposed_legal_text="Section 106 legal text",
+            proposed_simple_explanation="Explanation for Section 106",
+            source_url="https://www.indiacode.gov.in/handle/123456789/20062",
+            source_name="Gazette Notification S.O. 850(E)",
+            admin_notes="Verified against authoritative official gazette.",
+        )
+
+        # 1. Anonymous request is rejected
+        res_anon = self.client.get("/api/admin/legal-updates/")
+        self.assertIn(res_anon.status_code, [status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN])
+
+        # 2. Admin request returns enriched fields
+        self.client.force_authenticate(user=self.admin)
+        res_admin = self.client.get("/api/admin/legal-updates/")
+        self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
+        self.assertIn("updates", res_admin.data)
+        self.assertGreaterEqual(res_admin.data["count"], 1)
+
+        item = next((u for u in res_admin.data["updates"] if u["id"] == record_1.id), None)
+        self.assertIsNotNone(item)
+        self.assertEqual(item["law_name"], "Bharatiya Nyaya Sanhita, 2023")
+        self.assertEqual(item["category_name"], "Criminal Law")
+        self.assertEqual(item["jurisdiction"], "India (Central / Union Jurisdiction)")
+        self.assertIn("verified against authoritative", item["verification_notes"].lower())
+        self.assertIn("change_reason", item)
+
+        # 3. Search filter by section number
+        res_search = self.client.get("/api/admin/legal-updates/?search=106")
+        self.assertEqual(res_search.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(u["id"] == record_1.id for u in res_search.data["updates"]))
+
+        # 4. Search filter by non-matching query returns empty
+        res_empty = self.client.get("/api/admin/legal-updates/?search=non_existent_xyz_9999")
+        self.assertEqual(res_empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_empty.data["count"], 0)
+
+    def test_published_updates_15_day_retention_window(self):
+        """
+        Verifies the 15-day publication retention window for the public listing:
+        1. Updates published within 15 days appear in /api/legal-updates/.
+        2. Updates published older than 15 days are excluded from the public listing.
+        3. Excluded updates are NEVER deleted from the database or audit records.
+        4. Excluded updates remain fully available in admin review history (/api/admin/legal-updates/).
+        5. Exact boundary test at 15 days (±1 minute).
+        6. Updates with missing publication timestamp are safely handled without silent expiry.
+        """
+        from datetime import timedelta
+        from django.utils import timezone
+
+        now = timezone.now()
+
+        # Record 1: Fresh update published 3 days ago (within 15 days)
+        fresh_pub = PublishedLegalUpdate.objects.create(
+            title="Fresh Published Update (3 days ago)",
+            description="Verified and published recently",
+            update_type="amendment",
+            affected_law_name="Bharatiya Nyaya Sanhita, 2023",
+            affected_section="101",
+        )
+        PublishedLegalUpdate.objects.filter(id=fresh_pub.id).update(published_at=now - timedelta(days=3))
+
+        # Record 2: Boundary update published 14 days and 23 hours ago (within 15 days)
+        near_boundary_pub = PublishedLegalUpdate.objects.create(
+            title="Near Boundary Update (14 days, 23h ago)",
+            description="Just within the 15-day window",
+            update_type="amendment",
+            affected_law_name="Bharatiya Nyaya Sanhita, 2023",
+            affected_section="102",
+        )
+        PublishedLegalUpdate.objects.filter(id=near_boundary_pub.id).update(
+            published_at=now - timedelta(days=15) + timedelta(minutes=2)
+        )
+
+        # Record 3: Expired update published 15 days and 2 minutes ago (beyond 15 days)
+        expired_pub = PublishedLegalUpdate.objects.create(
+            title="Expired Update (15 days, 2m ago)",
+            description="Beyond 15-day window for public listing",
+            update_type="amendment",
+            affected_law_name="Bharatiya Nyaya Sanhita, 2023",
+            affected_section="103",
+        )
+        PublishedLegalUpdate.objects.filter(id=expired_pub.id).update(
+            published_at=now - timedelta(days=15) - timedelta(minutes=2)
+        )
+
+        # Record 4: Old update published 30 days ago
+        old_pub = PublishedLegalUpdate.objects.create(
+            title="Old Update (30 days ago)",
+            description="Published a month ago",
+            update_type="amendment",
+            affected_law_name="Bharatiya Nyaya Sanhita, 2023",
+            affected_section="104",
+        )
+        PublishedLegalUpdate.objects.filter(id=old_pub.id).update(published_at=now - timedelta(days=30))
+
+        # Public user GET request to /api/legal-updates/
+        res = self.client.get("/api/legal-updates/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        returned_ids = [u["id"] for u in res.data["updates"]]
+
+        # Fresh (3 days) and Near Boundary (14d 23h) MUST be visible
+        self.assertIn(fresh_pub.id, returned_ids)
+        self.assertIn(near_boundary_pub.id, returned_ids)
+
+        # Expired (15d 2m) and Old (30d) MUST NOT appear in the published updates listing
+        self.assertNotIn(expired_pub.id, returned_ids)
+        self.assertNotIn(old_pub.id, returned_ids)
+
+        # Verify underlying database integrity: NO records were deleted
+        self.assertTrue(PublishedLegalUpdate.objects.filter(id=expired_pub.id).exists())
+        self.assertTrue(PublishedLegalUpdate.objects.filter(id=old_pub.id).exists())
+
+        # Verify last_updated date on the endpoint accurately reports the latest published date
+        self.assertIsNotNone(res.data.get("last_updated"))
+        self.assertEqual(res.data.get("retention_days"), 15)
+
+        # Verify admin review endpoint preserves full audit history regardless of age
+        # Create an associated LegalUpdateRecord for the expired update
+        record_expired = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="103",
+            update_type="amendment",
+            status="published",
+            proposed_title="Expired section test",
+            proposed_legal_text="Statutory text",
+            source_url="https://www.indiacode.gov.in/",
+            detected_at=now - timedelta(days=20),
+            published_at=now - timedelta(days=15, minutes=2),
+            published_by="admin_auditor",
+        )
+        self.client.force_authenticate(user=self.admin)
+        admin_res = self.client.get("/api/admin/legal-updates/")
+        self.assertEqual(admin_res.status_code, status.HTTP_200_OK)
+        admin_ids = [u["id"] for u in admin_res.data["updates"]]
+        self.assertIn(record_expired.id, admin_ids)
+
+    def test_admin_review_tabs_15_day_retention_and_visibility(self):
+        """
+        Verify the 15-day visibility limit for the Awaiting Review pipeline:
+        1. When filtered by days=15, records older than 15 days disappear from all review tabs.
+        2. Records within 15 days remain visible.
+        3. review_only=1 excludes published updates (published tab removed from review interface).
+        4. Expired records are NOT deleted from the database.
+        5. Full audit history query (without days) continues to return all records.
+        """
+        now = timezone.now()
+
+        # 1. Fresh Pending update (detected 2 days ago) -> Visible in Pending and All
+        fresh_pending = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="201",
+            update_type="amendment",
+            status="pending_review",
+            proposed_title="Fresh Pending Section 201",
+            proposed_legal_text="Statutory text 201",
+            source_url="https://www.indiacode.gov.in/",
+        )
+        LegalUpdateRecord.objects.filter(id=fresh_pending.id).update(detected_at=now - timedelta(days=2))
+
+        # 2. Near Boundary Approved update (detected 14 days, 23 hours ago) -> Visible in Approved and All
+        near_approved = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="202",
+            update_type="amendment",
+            status="approved",
+            proposed_title="Near Boundary Approved Section 202",
+            proposed_legal_text="Statutory text 202",
+            source_url="https://www.indiacode.gov.in/",
+        )
+        LegalUpdateRecord.objects.filter(id=near_approved.id).update(
+            detected_at=now - timedelta(days=15) + timedelta(minutes=2)
+        )
+
+        # 3. Fresh Rejected update (detected 5 days ago) -> Visible in Rejected and All
+        fresh_rejected = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="203",
+            update_type="amendment",
+            status="rejected",
+            proposed_title="Fresh Rejected Section 203",
+            proposed_legal_text="Statutory text 203",
+            source_url="https://www.indiacode.gov.in/",
+            admin_notes="Contradicts gazette notification.",
+        )
+        LegalUpdateRecord.objects.filter(id=fresh_rejected.id).update(detected_at=now - timedelta(days=5))
+
+        # 4. Expired Pending update (detected 15 days, 5 minutes ago) -> Excluded from all tabs
+        expired_pending = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="204",
+            update_type="amendment",
+            status="pending_review",
+            proposed_title="Expired Pending Section 204",
+            proposed_legal_text="Statutory text 204",
+            source_url="https://www.indiacode.gov.in/",
+        )
+        LegalUpdateRecord.objects.filter(id=expired_pending.id).update(
+            detected_at=now - timedelta(days=15) - timedelta(minutes=5)
+        )
+
+        # 5. Expired Approved update (detected 25 days ago) -> Excluded from all tabs
+        expired_approved = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="205",
+            update_type="amendment",
+            status="approved",
+            proposed_title="Expired Approved Section 205",
+            proposed_legal_text="Statutory text 205",
+            source_url="https://www.indiacode.gov.in/",
+        )
+        LegalUpdateRecord.objects.filter(id=expired_approved.id).update(detected_at=now - timedelta(days=25))
+
+        # 6. Expired Rejected update (detected 30 days ago) -> Excluded from all tabs
+        expired_rejected = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="206",
+            update_type="amendment",
+            status="rejected",
+            proposed_title="Expired Rejected Section 206",
+            proposed_legal_text="Statutory text 206",
+            source_url="https://www.indiacode.gov.in/",
+        )
+        LegalUpdateRecord.objects.filter(id=expired_rejected.id).update(detected_at=now - timedelta(days=30))
+
+        # 7. Fresh Published update (detected 1 day ago) -> Excluded from review interface when review_only=1
+        fresh_published = LegalUpdateRecord.objects.create(
+            act_name="Bharatiya Nyaya Sanhita, 2023",
+            section_number="207",
+            update_type="amendment",
+            status="published",
+            proposed_title="Fresh Published Section 207",
+            proposed_legal_text="Statutory text 207",
+            source_url="https://www.indiacode.gov.in/",
+        )
+        LegalUpdateRecord.objects.filter(id=fresh_published.id).update(detected_at=now - timedelta(days=1))
+
+        self.client.force_authenticate(user=self.admin)
+
+        # Query review updates with 15-day retention and review_only
+        res = self.client.get("/api/admin/legal-updates/?days=15&review_only=1")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        returned_ids = [u["id"] for u in res.data["updates"]]
+
+        # Within 15-day window: MUST be present
+        self.assertIn(fresh_pending.id, returned_ids)
+        self.assertIn(near_approved.id, returned_ids)
+        self.assertIn(fresh_rejected.id, returned_ids)
+
+        # Older than 15 days: MUST NOT be present in review results
+        self.assertNotIn(expired_pending.id, returned_ids)
+        self.assertNotIn(expired_approved.id, returned_ids)
+        self.assertNotIn(expired_rejected.id, returned_ids)
+
+        # Published status: MUST NOT be present in review interface
+        self.assertNotIn(fresh_published.id, returned_ids)
+
+        # Status specific queries with days=15:
+        # Pending tab query
+        res_pending = self.client.get("/api/admin/legal-updates/?days=15&status=pending_review")
+        self.assertEqual(res_pending.status_code, status.HTTP_200_OK)
+        pending_ids = [u["id"] for u in res_pending.data["updates"]]
+        self.assertIn(fresh_pending.id, pending_ids)
+        self.assertNotIn(expired_pending.id, pending_ids)
+
+        # Approved tab query
+        res_approved = self.client.get("/api/admin/legal-updates/?days=15&status=approved")
+        self.assertEqual(res_approved.status_code, status.HTTP_200_OK)
+        approved_ids = [u["id"] for u in res_approved.data["updates"]]
+        self.assertIn(near_approved.id, approved_ids)
+        self.assertNotIn(expired_approved.id, approved_ids)
+
+        # Rejected tab query
+        res_rejected = self.client.get("/api/admin/legal-updates/?days=15&status=rejected")
+        self.assertEqual(res_rejected.status_code, status.HTTP_200_OK)
+        rejected_ids = [u["id"] for u in res_rejected.data["updates"]]
+        self.assertIn(fresh_rejected.id, rejected_ids)
+        self.assertNotIn(expired_rejected.id, rejected_ids)
+
+        # Admin pending updates endpoint (/api/admin/legal-updates/pending/?days=15)
+        res_p_view = self.client.get("/api/admin/legal-updates/pending/?days=15")
+        self.assertEqual(res_p_view.status_code, status.HTTP_200_OK)
+        p_view_ids = [u["id"] for u in res_p_view.data["updates"]]
+        self.assertIn(fresh_pending.id, p_view_ids)
+        self.assertNotIn(expired_pending.id, p_view_ids)
+
+        # Database safety verification: NO records were deleted
+        self.assertTrue(LegalUpdateRecord.objects.filter(id=expired_pending.id).exists())
+        self.assertTrue(LegalUpdateRecord.objects.filter(id=expired_approved.id).exists())
+        self.assertTrue(LegalUpdateRecord.objects.filter(id=expired_rejected.id).exists())
+
+        # Full audit query without days filter continues to return all records
+        res_all = self.client.get("/api/admin/legal-updates/")
+        self.assertEqual(res_all.status_code, status.HTTP_200_OK)
+        all_ids = [u["id"] for u in res_all.data["updates"]]
+        self.assertIn(expired_pending.id, all_ids)
+        self.assertIn(expired_approved.id, all_ids)
+        self.assertIn(expired_rejected.id, all_ids)
+        self.assertIn(fresh_published.id, all_ids)
+
+
 
 

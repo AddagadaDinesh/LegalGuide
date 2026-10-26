@@ -732,7 +732,14 @@ class AdminAnalyticsService {
     ];
   }
 
+  static const int retentionDays = 15;
+
   static final ValueNotifier<int> pendingReviewCount = ValueNotifier<int>(0);
+
+  /// Helper to check if an update record falls within the 15-day review retention window.
+  static bool isWithinRetention(AdminPendingUpdateRecord record, {DateTime? now}) {
+    return record.isWithinRetention(now: now, retentionDays: retentionDays);
+  }
 
   /// Refreshes the count of pending updates awaiting administrator review.
   static Future<int> refreshPendingCount() async {
@@ -741,9 +748,9 @@ class AdminAnalyticsService {
       return 0;
     }
     try {
-      final res = await fetchPendingUpdates();
+      final res = await fetchPendingUpdates(days: retentionDays);
       if (res.isSuccess) {
-        final count = res.updates.where((u) => u.isPending).length;
+        final count = res.updates.where((u) => u.isPending && u.isWithinRetention()).length;
         pendingReviewCount.value = count;
         return count;
       }
@@ -753,7 +760,7 @@ class AdminAnalyticsService {
 
   /// Fetches pending legal updates awaiting administrator review.
   /// Server validates token and verifies ADMIN role.
-  static Future<AdminPendingUpdatesResult> fetchPendingUpdates() async {
+  static Future<AdminPendingUpdatesResult> fetchPendingUpdates({int? days = retentionDays}) async {
     final token = AuthService.token;
     if (token == null) {
       return AdminPendingUpdatesResult.unauthorized(
@@ -761,7 +768,10 @@ class AdminAnalyticsService {
       );
     }
 
-    final url = '${ApiService.baseUrl}/admin/legal-updates/pending/';
+    var url = '${ApiService.baseUrl}/admin/legal-updates/pending/';
+    if (days != null && days > 0) {
+      url += '?days=$days';
+    }
     assert(() {
       // ignore: avoid_print
       print('[AdminAnalytics] Fetching pending updates from: $url');
@@ -918,7 +928,14 @@ class AdminAnalyticsService {
   /// Fetches legal updates from the administration pipeline.
   /// If [status] is provided, filters by status ('pending_review', 'approved', 'published', 'rejected').
   /// If [search] is provided, filters across law name, section number, and title.
-  static Future<AdminPendingUpdatesResult> fetchLegalUpdates({String? status, String? search}) async {
+  /// If [days] is provided (defaults to 15), filters updates by the 15-day review visibility window.
+  /// If [reviewOnly] is true (defaults to true), excludes published updates from the review interface.
+  static Future<AdminPendingUpdatesResult> fetchLegalUpdates({
+    String? status,
+    String? search,
+    int? days = retentionDays,
+    bool reviewOnly = true,
+  }) async {
     final token = AuthService.token;
     if (token == null) {
       return AdminPendingUpdatesResult.unauthorized(
@@ -929,6 +946,8 @@ class AdminAnalyticsService {
     final queryParams = <String, String>{};
     if (status != null && status.isNotEmpty) queryParams['status'] = status;
     if (search != null && search.isNotEmpty) queryParams['search'] = search;
+    if (days != null && days > 0) queryParams['days'] = days.toString();
+    if (reviewOnly && (status == null || status.isEmpty)) queryParams['review_only'] = '1';
 
     final uri = Uri.parse('${ApiService.baseUrl}/admin/legal-updates/').replace(
       queryParameters: queryParams.isNotEmpty ? queryParams : null,
@@ -1151,7 +1170,28 @@ class AdminPendingUpdateRecord {
   bool get isApproved => status == 'approved';
   bool get isPublished => status == 'published';
   bool get isRejected => status == 'rejected';
-  String get lawName => actName;
+
+  /// Whether this update belongs to the active review pipeline (Pending, Approved, Rejected).
+  /// Excludes Published updates, which have their own dedicated published updates tab.
+  bool get isReviewStatus => isPending || isApproved || isRejected;
+
+  /// 15-day retention window check for review interface updates based on `detectedAt`
+  /// (when the law/update was created or submitted for review).
+  /// If detectedAt is missing/unparseable, safely retains the record without silent deletion.
+  bool isWithinRetention({DateTime? now, int retentionDays = 15}) {
+    if (detectedAt == null || detectedAt!.trim().isEmpty) {
+      return true; // Safety rule: do not silently expire records with missing timestamps
+    }
+    try {
+      final detectedDate = DateTime.parse(detectedAt!.trim()).toUtc();
+      final current = (now ?? DateTime.now()).toUtc();
+      final cutoff = current.subtract(Duration(days: retentionDays));
+      return !detectedDate.isBefore(cutoff);
+    } catch (_) {
+      return true; // Malformed timestamp fallback: keep visible
+    }
+  }
+
 
   factory AdminPendingUpdateRecord.fromJson(Map<String, dynamic> json) {
     return AdminPendingUpdateRecord(

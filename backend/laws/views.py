@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -297,6 +297,7 @@ class DatabaseSyncStatusView(APIView):
 class PublishedLegalUpdatesView(APIView):
     """
     Returns the list of published (admin-approved) legal updates for normal users.
+    Enforces the 15-day publication retention window for the user-facing listing.
     Supports ?since=<ISO_TIMESTAMP> for incremental sync.
     Optionally filter with ?latest=1 to return only the newest N updates.
     """
@@ -305,9 +306,21 @@ class PublishedLegalUpdatesView(APIView):
     def get(self, request):
         since_param = request.query_params.get("since")
         latest_param = request.query_params.get("latest")
-        qs = PublishedLegalUpdate.objects.filter(
+        all_published = PublishedLegalUpdate.objects.filter(
             Q(source_update_record__isnull=True) | Q(source_update_record__status="published")
         )
+        # Compute the timestamp of the latest published legal update overall
+        latest_published = all_published.order_by("-published_at").first()
+        last_updated_ts = latest_published.published_at.isoformat() if latest_published and latest_published.published_at else None
+
+        # 15-day publication retention window for published updates listing
+        now = timezone.now()
+        retention_cutoff = now - timedelta(days=15)
+        # Safely handle records with missing publication timestamps without silent deletion
+        qs = all_published.filter(
+            Q(published_at__gte=retention_cutoff) | Q(published_at__isnull=True)
+        )
+
         if since_param:
             try:
                 since_dt = parse_datetime(since_param)
@@ -323,9 +336,12 @@ class PublishedLegalUpdatesView(APIView):
         serializer = PublishedLegalUpdateSerializer(qs, many=True)
         return Response({
             "count": qs.count() if not latest_param else len(serializer.data),
-            "last_sync": timezone.now().isoformat(),
+            "last_sync": now.isoformat(),
+            "last_updated": last_updated_ts,
+            "retention_days": 15,
             "updates": serializer.data,
         }, status=status.HTTP_200_OK)
+
 
 
 class PublishedLegalUpdateDetailView(APIView):
@@ -561,12 +577,25 @@ class AdminPendingUpdatesView(APIView):
                 status__in=["pending_review", "pending", "detected", "needs_verification", "approved"]
             ).order_by("-detected_at")
 
+        days_param = request.query_params.get("days")
+        if days_param:
+            try:
+                days = int(days_param)
+                cutoff = timezone.now() - timedelta(days=days)
+                qs = qs.filter(
+                    Q(detected_at__gte=cutoff) | Q(detected_at__isnull=True)
+                )
+            except (ValueError, TypeError):
+                pass
+
         search_filter = request.query_params.get("search", "").strip()
         if search_filter:
             qs = qs.filter(
-                proposed_title__icontains=search_filter
-            ) | qs.filter(
-                section_number__icontains=search_filter
+                Q(proposed_title__icontains=search_filter)
+                | Q(section_number__icontains=search_filter)
+                | Q(act_name__icontains=search_filter)
+                | Q(law__name__icontains=search_filter)
+                | Q(law__short_name__icontains=search_filter)
             )
 
         return Response({
@@ -578,13 +607,31 @@ class AdminPendingUpdatesView(APIView):
 class AdminAllUpdatesView(APIView):
     """
     Returns all update records (pending, approved, published, rejected, needs_verification).
-    Supports filters: status, update_type, search.
+    Supports filters: status, update_type, search, days (retention window), review_only.
     ADMIN ONLY.
     """
     permission_classes = [IsLegalAdministrator]
 
     def get(self, request):
         qs = LegalUpdateRecord.objects.all().order_by("-detected_at")
+
+        days_param = request.query_params.get("days")
+        if days_param:
+            try:
+                days = int(days_param)
+                cutoff = timezone.now() - timedelta(days=days)
+                qs = qs.filter(
+                    Q(detected_at__gte=cutoff) | Q(detected_at__isnull=True)
+                )
+            except (ValueError, TypeError):
+                pass
+
+        review_only = request.query_params.get("review_only")
+        if review_only and review_only.lower() in ("1", "true", "yes"):
+            qs = qs.filter(
+                status__in=["pending_review", "pending", "detected", "needs_verification", "approved", "rejected"]
+            )
+
         status_filter = request.query_params.get("status")
         if status_filter:
             qs = qs.filter(status=status_filter)
@@ -596,9 +643,11 @@ class AdminAllUpdatesView(APIView):
         search = request.query_params.get("search", "").strip()
         if search:
             qs = qs.filter(
-                proposed_title__icontains=search
-            ) | qs.filter(
-                section_number__icontains=search
+                Q(proposed_title__icontains=search)
+                | Q(section_number__icontains=search)
+                | Q(act_name__icontains=search)
+                | Q(law__name__icontains=search)
+                | Q(law__short_name__icontains=search)
             )
 
         return Response({

@@ -1,11 +1,15 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:legalguide_app/models/legal_section.dart';
 import 'package:legalguide_app/models/legal_section_version.dart';
 import 'package:legalguide_app/models/legal_update.dart';
+import 'package:legalguide_app/screens/legal_updates_screen.dart';
 import 'package:legalguide_app/services/admin_analytics_service.dart';
 import 'package:legalguide_app/services/auth_service.dart';
+import 'package:legalguide_app/services/connectivity_status_service.dart';
 import 'package:legalguide_app/services/legal_update_service.dart';
+import 'package:legalguide_app/services/locale_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -292,7 +296,10 @@ void main() {
       expect(LegalUpdateService.isWithinRetention(missingDateUpdate, now: now), isTrue);
     });
 
-    test('7. Review lifecycle workflow status separation (ALL, PENDING, APPROVED, PUBLISHED, REJECTED)', () {
+    test('7. Review lifecycle workflow status separation (ALL, PENDING, APPROVED, REJECTED - Published tab excluded)', () {
+      final now = DateTime.utc(2026, 10, 26, 12, 0, 0);
+
+      // Record 1: Fresh Pending (within 15 days)
       final recPending = AdminPendingUpdateRecord.fromJson({
         'id': 1,
         'act_name': 'BNS 2023',
@@ -301,8 +308,10 @@ void main() {
         'status_display': 'Pending Review',
         'proposed_title': 'Section 101',
         'proposed_legal_text': 'Text 101',
+        'detected_at': now.subtract(const Duration(days: 2)).toIso8601String(),
       });
 
+      // Record 2: Fresh Approved (within 15 days)
       final recApproved = AdminPendingUpdateRecord.fromJson({
         'id': 2,
         'act_name': 'BNS 2023',
@@ -312,9 +321,11 @@ void main() {
         'proposed_title': 'Section 102',
         'proposed_legal_text': 'Text 102',
         'reviewed_by': 'admin_reviewer',
-        'reviewed_at': '2026-10-20T10:00:00Z',
+        'reviewed_at': '2026-10-24T10:00:00Z',
+        'detected_at': now.subtract(const Duration(days: 5)).toIso8601String(),
       });
 
+      // Record 3: Published update (MUST NOT appear in review tabs)
       final recPublished = AdminPendingUpdateRecord.fromJson({
         'id': 3,
         'act_name': 'BNS 2023',
@@ -324,9 +335,11 @@ void main() {
         'proposed_title': 'Section 103',
         'proposed_legal_text': 'Text 103',
         'published_by': 'admin_publisher',
-        'published_at': '2026-10-21T10:00:00Z',
+        'published_at': '2026-10-25T10:00:00Z',
+        'detected_at': now.subtract(const Duration(days: 3)).toIso8601String(),
       });
 
+      // Record 4: Fresh Rejected (within 15 days)
       final recRejected = AdminPendingUpdateRecord.fromJson({
         'id': 4,
         'act_name': 'BNS 2023',
@@ -336,32 +349,142 @@ void main() {
         'proposed_title': 'Section 104',
         'proposed_legal_text': 'Text 104',
         'admin_notes': 'Contradicts gazette notice.',
+        'detected_at': now.subtract(const Duration(days: 7)).toIso8601String(),
       });
 
-      final allRecords = [recPending, recApproved, recPublished, recRejected];
+      final allRawRecords = [recPending, recApproved, recPublished, recRejected];
 
-      // ALL tab
-      expect(allRecords.length, 4);
+      // Eligible review updates: within 15 days and in review statuses (Pending, Approved, Rejected)
+      // Published is excluded from review tabs
+      final reviewUpdates = allRawRecords.where((u) => u.isWithinRetention(now: now) && u.isReviewStatus).toList();
 
-      // PENDING tab
-      final pendingList = allRecords.where((u) => u.isPending).toList();
+      // ALL tab: shows only Pending, Approved, Rejected within 15 days (length = 3, recPublished excluded)
+      expect(reviewUpdates.length, 3);
+      expect(reviewUpdates.map((u) => u.id), containsAll([1, 2, 4]));
+      expect(reviewUpdates.map((u) => u.id), isNot(contains(3)));
+
+      // PENDING tab: only pending within 15 days
+      final pendingList = reviewUpdates.where((u) => u.isPending).toList();
       expect(pendingList.length, 1);
       expect(pendingList.first.id, 1);
 
-      // APPROVED tab
-      final approvedList = allRecords.where((u) => u.isApproved).toList();
+      // APPROVED tab: only approved within 15 days
+      final approvedList = reviewUpdates.where((u) => u.isApproved).toList();
       expect(approvedList.length, 1);
       expect(approvedList.first.id, 2);
 
-      // PUBLISHED tab
-      final publishedList = allRecords.where((u) => u.isPublished).toList();
-      expect(publishedList.length, 1);
-      expect(publishedList.first.id, 3);
-
-      // REJECTED tab
-      final rejectedList = allRecords.where((u) => u.isRejected).toList();
+      // REJECTED tab: only rejected within 15 days
+      final rejectedList = reviewUpdates.where((u) => u.isRejected).toList();
       expect(rejectedList.length, 1);
       expect(rejectedList.first.id, 4);
+
+      // Verification: ALL is synchronized with individual tabs
+      expect(reviewUpdates.length, pendingList.length + approvedList.length + rejectedList.length);
+    });
+
+    test('7b. 15-day retention limit excludes expired laws from ALL, PENDING, APPROVED, and REJECTED tabs', () {
+      final now = DateTime.utc(2026, 10, 26, 12, 0, 0);
+
+      // 1. Fresh Pending (3 days ago) -> Visible
+      final freshPending = AdminPendingUpdateRecord.fromJson({
+        'id': 10,
+        'act_name': 'BNS 2023',
+        'section_number': '10',
+        'status': 'pending_review',
+        'detected_at': now.subtract(const Duration(days: 3)).toIso8601String(),
+      });
+
+      // 2. Near-boundary Approved (14 days, 23 hours ago) -> Visible
+      final nearBoundaryApproved = AdminPendingUpdateRecord.fromJson({
+        'id': 11,
+        'act_name': 'BNS 2023',
+        'section_number': '11',
+        'status': 'approved',
+        'detected_at': now.subtract(const Duration(days: 14, hours: 23)).toIso8601String(),
+      });
+
+      // 3. Fresh Rejected (10 days ago) -> Visible
+      final freshRejected = AdminPendingUpdateRecord.fromJson({
+        'id': 12,
+        'act_name': 'BNS 2023',
+        'section_number': '12',
+        'status': 'rejected',
+        'detected_at': now.subtract(const Duration(days: 10)).toIso8601String(),
+      });
+
+      // 4. Expired Pending (15 days, 1 minute ago) -> MUST disappear from Pending AND All
+      final expiredPending = AdminPendingUpdateRecord.fromJson({
+        'id': 13,
+        'act_name': 'BNS 2023',
+        'section_number': '13',
+        'status': 'pending_review',
+        'detected_at': now.subtract(const Duration(days: 15, minutes: 1)).toIso8601String(),
+      });
+
+      // 5. Expired Approved (20 days ago) -> MUST disappear from Approved AND All
+      final expiredApproved = AdminPendingUpdateRecord.fromJson({
+        'id': 14,
+        'act_name': 'BNS 2023',
+        'section_number': '14',
+        'status': 'approved',
+        'detected_at': now.subtract(const Duration(days: 20)).toIso8601String(),
+      });
+
+      // 6. Expired Rejected (30 days ago) -> MUST disappear from Rejected AND All
+      final expiredRejected = AdminPendingUpdateRecord.fromJson({
+        'id': 15,
+        'act_name': 'BNS 2023',
+        'section_number': '15',
+        'status': 'rejected',
+        'detected_at': now.subtract(const Duration(days: 30)).toIso8601String(),
+      });
+
+      final allRecords = [
+        freshPending,
+        nearBoundaryApproved,
+        freshRejected,
+        expiredPending,
+        expiredApproved,
+        expiredRejected,
+      ];
+
+      // Eligible review updates
+      final reviewUpdates = allRecords.where((u) => u.isWithinRetention(now: now) && u.isReviewStatus).toList();
+
+      // ALL tab
+      expect(reviewUpdates.length, 3);
+      expect(reviewUpdates.map((u) => u.id), containsAll([10, 11, 12]));
+      expect(reviewUpdates.map((u) => u.id), isNot(contains(13)));
+      expect(reviewUpdates.map((u) => u.id), isNot(contains(14)));
+      expect(reviewUpdates.map((u) => u.id), isNot(contains(15)));
+
+      // PENDING tab: expiredPending (id 13) is NOT in pending
+      final pendingList = reviewUpdates.where((u) => u.isPending).toList();
+      expect(pendingList.length, 1);
+      expect(pendingList.first.id, 10);
+      expect(pendingList.map((u) => u.id), isNot(contains(13)));
+
+      // APPROVED tab: expiredApproved (id 14) is NOT in approved
+      final approvedList = reviewUpdates.where((u) => u.isApproved).toList();
+      expect(approvedList.length, 1);
+      expect(approvedList.first.id, 11);
+      expect(approvedList.map((u) => u.id), isNot(contains(14)));
+
+      // REJECTED tab: expiredRejected (id 15) is NOT in rejected
+      final rejectedList = reviewUpdates.where((u) => u.isRejected).toList();
+      expect(rejectedList.length, 1);
+      expect(rejectedList.first.id, 12);
+      expect(rejectedList.map((u) => u.id), isNot(contains(15)));
+
+      // Expired laws are excluded from ALL even when filtered out of individual tabs
+      // None of the expired laws appear in ALL
+      final allIds = reviewUpdates.map((u) => u.id).toSet();
+      expect(allIds.contains(13), isFalse);
+      expect(allIds.contains(14), isFalse);
+      expect(allIds.contains(15), isFalse);
+
+      // Mathematical synchronicity: All count is exact sum of individual status counts
+      expect(reviewUpdates.length, pendingList.length + approvedList.length + rejectedList.length);
     });
 
     test('8. Date formatting helper handles ISO strings, nulls, and consistent DD MMM YYYY, HH:mm', () {
@@ -373,6 +496,53 @@ void main() {
       expect(LegalUpdateService.formatDateTimeString(''), 'Not available');
       expect(LegalUpdateService.formatDateTimeString(null), 'Not available');
       expect(LegalUpdateService.formatDate(null), 'Not available');
+    });
+    testWidgets('9. Awaiting Review status chips contain ONLY All, Pending, Approved, Rejected (Published chip removed)', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      ConnectivityStatusService.status.value = NetworkStatus.offline;
+      AuthService.currentRole.value = 'ADMIN';
+      AuthService.currentUsername.value = 'Dinesh_Admin';
+      LocaleService.language.value = 'en';
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: LegalUpdatesScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Top TabBar: Tab 1 "Awaiting Review" and Tab 2 "Published Updates"
+      expect(find.text('Awaiting Review'), findsOneWidget);
+      expect(find.text('Published Updates'), findsOneWidget);
+
+      // Verify the 4 status filter chips inside Awaiting Review: ALL, PENDING, APPROVED, REJECTED
+      expect(find.textContaining('ALL ('), findsOneWidget);
+      expect(find.textContaining('PENDING ('), findsOneWidget);
+      expect(find.textContaining('APPROVED ('), findsOneWidget);
+      expect(find.textContaining('REJECTED ('), findsOneWidget);
+
+      // Verify PUBLISHED filter chip is REMOVED from the review status chips
+      expect(find.textContaining('PUBLISHED ('), findsNothing);
+
+      // Tap APPROVED chip
+      await tester.tap(find.textContaining('APPROVED ('));
+      await tester.pumpAndSettle();
+      expect(find.text('No legal updates awaiting publication.'), findsOneWidget);
+
+      // Tap REJECTED chip
+      await tester.tap(find.textContaining('REJECTED ('));
+      await tester.pumpAndSettle();
+      expect(find.text('No rejected legal updates in archive.'), findsOneWidget);
+
+      // Tap ALL chip
+      await tester.tap(find.textContaining('ALL ('));
+      await tester.pumpAndSettle();
+      expect(find.text('No legal updates found matching the selected filter.'), findsOneWidget);
+
+      // Tap PENDING chip
+      await tester.tap(find.textContaining('PENDING ('));
+      await tester.pumpAndSettle();
+      expect(find.text('No legal updates awaiting review.'), findsOneWidget);
     });
   });
 }
