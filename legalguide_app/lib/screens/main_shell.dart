@@ -62,6 +62,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     setState(() {
       _currentIndex = 0; // Always reset selected tab to Home (index 0)
     });
+    _refreshSavedCount();
   }
 
   @override

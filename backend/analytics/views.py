@@ -39,6 +39,7 @@ def _client_ip(request):
         return forwarded.split(",")[0].strip()
     return request.META.get("REMOTE_ADDR", "unknown")
 
+
 FEATURE_NAME_MAP = {
     "law_search": "Law Search",
     "ai_assistant": "AI Assistant",
@@ -423,6 +424,20 @@ class AdminUserListView(APIView):
 
     def delete(self, request):
         """Allow administrator to delete a user account from the central production database."""
+        # A regular user must not access administrator-only deletion operations.
+        requester = request.user
+        requester_profile = getattr(requester, "profile", None)
+        requester_is_admin = bool(
+            requester.is_staff
+            or requester.is_superuser
+            or (requester_profile and (requester_profile.role == "ADMIN" or getattr(requester_profile, "is_admin", False)))
+        )
+        if not requester_is_admin:
+            return Response(
+                {"error": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         user_id = request.data.get("user_id") or request.query_params.get("user_id")
         username = request.data.get("username") or request.query_params.get("username")
         if not user_id and not username:
@@ -437,24 +452,27 @@ class AdminUserListView(APIView):
         if not target:
             return Response({"error": "User not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Requirement 8: Admin must NOT be able to delete their own admin account.
-        if target.id == request.user.id or target.username.strip().lower() == request.user.username.strip().lower():
+        # Requirement: A user must not delete their own account through this endpoint.
+        if target.id == requester.id or target.username.strip().lower() == requester.username.strip().lower():
             return Response({"error": "You cannot delete your own admin account."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Requirement 8: Preserve Dinesh_Admin primary account — this is the SOLE hard-coded
-        # primary-admin guard. All other deletion decisions are based on role/count logic below.
+        # Requirement: The protected Dinesh_Admin account must remain protected.
         if target.username.strip().lower() == "dinesh_admin":
             return Response({"error": "Cannot delete primary administrator account (Dinesh_Admin)."}, status=status.HTTP_400_BAD_REQUEST)
 
         target_profile = getattr(target, "profile", None)
         target_is_admin = bool(target.is_staff or target.is_superuser or (target_profile and target_profile.role == "ADMIN"))
 
-        # Requirement 8: Do not allow the last administrator to be deleted or removed.
-        # Note: We deliberately do NOT blanket-protect all superuser accounts here —
-        # only Dinesh_Admin is the designated primary admin (protected above by name).
-        # A mistakenly-created superuser account (e.g. 'admin') can be deleted as long as
-        # Dinesh_Admin still exists, ensuring there is always at least one admin remaining.
+        # Deleting an administrator account
         if target_is_admin:
+            # Rule: A staff administrator who is not a superuser must not delete another administrator; return HTTP 403.
+            if not requester.is_superuser:
+                return Response(
+                    {"error": "Staff administrators cannot delete another administrator account."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Rule: The last remaining administrator must not be deleted.
             admin_count = User.objects.filter(
                 models.Q(is_staff=True) | models.Q(is_superuser=True) | models.Q(profile__role="ADMIN")
             ).distinct().count()
@@ -464,13 +482,8 @@ class AdminUserListView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        # Admin policy: deleting another administrator account requires the requesting user
-        # to be an administrator with staff or superuser privileges.
-        # This allows Dinesh_Admin (is_staff=True) to delete other admin accounts.
-        requester_is_elevated = request.user.is_superuser or request.user.is_staff
-        if target_is_admin and not requester_is_elevated:
-            return Response({"error": "Cannot delete administrator accounts without administrator privileges."}, status=status.HTTP_403_FORBIDDEN)
-
+        # A superuser may delete another administrator (passed checks above).
+        # Authorized administrators (staff or superuser) can delete ordinary citizen accounts.
         deleted_username = target.username
         deleted_email = target.email or ""
         deleted_role = "ADMIN" if target_is_admin else "USER"
@@ -478,7 +491,7 @@ class AdminUserListView(APIView):
 
         target.delete()
 
-        # Requirement 8: Record deletion in audit log
+        # Requirement: Record deletion in audit log
         client_ip = _client_ip(request)
         UserRoleAuditLog.objects.create(
             user=None,
@@ -499,6 +512,7 @@ class AdminUserListView(APIView):
             "username": deleted_username,
             "user_id": deleted_id,
         }, status=status.HTTP_200_OK)
+
 
 class AdminStatusView(APIView):
     """
@@ -528,7 +542,6 @@ class AdminStatusView(APIView):
             "serverTime": now.isoformat(),
             "activeServer": "https://dinesh03.pythonanywhere.com/api",
         }, status=status.HTTP_200_OK)
-
 
 
 class TrackActivityBatchView(APIView):

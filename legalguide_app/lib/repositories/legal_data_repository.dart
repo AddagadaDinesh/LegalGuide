@@ -16,6 +16,7 @@ class LegalDataRepository {
       final delta = await ApiService.fetchDeltaSync(sinceTimestamp: lastSyncStr);
       final applied = await SqliteLegalDb.applyDeltaSync(delta);
       if (applied) {
+        invalidateSectionCache();
         if (delta['sync_timestamp'] != null) {
           final serverDt = DateTime.tryParse(delta['sync_timestamp'].toString())?.toLocal();
           if (serverDt != null) {
@@ -35,6 +36,7 @@ class LegalDataRepository {
         ]);
         final allOk = results.every((ok) => ok);
         if (allOk) {
+          invalidateSectionCache();
           await CacheService.setLastSync(DateTime.now());
         }
         return allOk;
@@ -128,6 +130,26 @@ class LegalDataRepository {
     // Defensive deduplication using stable legal provision key (Act ID + Section + Subsection)
     final seen = <String>{};
     return result.where((sec) => seen.add(sec.provisionKey)).toList();
+  }
+
+  static Set<int>? _validSectionIdCache;
+
+  /// Returns the set of all valid, non-orphaned legal section IDs.
+  static Future<Set<int>> loadValidSectionIds({bool forceRefresh = false}) async {
+    if (!forceRefresh && _validSectionIdCache != null && _validSectionIdCache!.isNotEmpty) {
+      return Set<int>.from(_validSectionIdCache!);
+    }
+    final sections = await loadSections();
+    final ids = sections.map((s) => s.id).toSet();
+    if (ids.isNotEmpty) {
+      _validSectionIdCache = Set<int>.from(ids);
+    }
+    return ids;
+  }
+
+  /// Invalidates the cached valid section IDs.
+  static void invalidateSectionCache() {
+    _validSectionIdCache = null;
   }
 
   static Future<List<LegalSectionVersion>> loadSectionVersions(int sectionId) async {

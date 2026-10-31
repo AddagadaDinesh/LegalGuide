@@ -47,13 +47,12 @@ class _SavedScreenState extends State<SavedScreen> {
   Future<void> _loadData() async {
     final categories = await LegalDataRepository.loadCategories();
     final laws = await LegalDataRepository.loadLaws();
-    final sections = await LegalDataRepository.loadSections();
-    final bookmarkedIds = await BookmarkService.getBookmarkedIds();
+    final saved = await BookmarkService.getSavedSections();
     final counts = await ViewCountService.getAllCounts();
     if (!mounted) return;
     setState(() {
       _lookup = SectionLookup(laws, categories);
-      _saved = sections.where((s) => bookmarkedIds.contains(s.id)).toList();
+      _saved = saved;
       _viewCounts = counts;
       _loading = false;
     });

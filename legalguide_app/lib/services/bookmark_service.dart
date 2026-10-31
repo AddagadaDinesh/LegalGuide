@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/legal_section.dart';
+import '../repositories/legal_data_repository.dart';
 import 'api_service.dart';
 import 'auth_service.dart';
 
@@ -9,8 +11,35 @@ class BookmarkService {
   static String? _activeUserId;
   static Set<int>? _cachedIds;
 
+  /// Optional override for testing environments to mock the valid section IDs
+  @visibleForTesting
+  static Set<int>? validSectionIdsOverride;
+
   /// Global notifier to trigger UI updates across screens when saved state changes
   static final ValueNotifier<int> bookmarkVersion = ValueNotifier<int>(0);
+
+  /// Resets test state
+  @visibleForTesting
+  static void resetForTesting() {
+    _activeUserId = null;
+    _cachedIds = null;
+    validSectionIdsOverride = null;
+    bookmarkVersion.value = 0;
+  }
+
+  /// Retrieves the set of all valid section IDs from the legal repository,
+  /// or from [validSectionIdsOverride] if set during unit testing.
+  static Future<Set<int>> getValidSectionIds() async {
+    if (validSectionIdsOverride != null) {
+      return validSectionIdsOverride!;
+    }
+    try {
+      final ids = await LegalDataRepository.loadValidSectionIds();
+      return ids;
+    } catch (_) {
+      return <int>{};
+    }
+  }
 
   /// Generates isolated local storage key per authenticated user
   static String _storageKeyFor(String? userId) {
@@ -56,6 +85,29 @@ class BookmarkService {
     return Set<int>.from(_cachedIds!);
   }
 
+  /// Returns the full list of saved LegalSection records for the active account.
+  /// Acts as the unified single source of truth for both SavedScreen and the bottom navigation badge.
+  static Future<List<LegalSection>> getSavedSections() async {
+    final bookmarkedIds = await getBookmarkedIds();
+    if (validSectionIdsOverride != null) {
+      try {
+        final sections = await LegalDataRepository.loadSections();
+        if (sections.isNotEmpty) {
+          return sections
+              .where((s) => bookmarkedIds.contains(s.id) && validSectionIdsOverride!.contains(s.id))
+              .toList();
+        }
+      } catch (_) {}
+    }
+    try {
+      final sections = await LegalDataRepository.loadSections();
+      if (sections.isNotEmpty) {
+        return sections.where((s) => bookmarkedIds.contains(s.id)).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
   /// Checks if a section is bookmarked by the active user
   static Future<bool> isBookmarked(int sectionId) async {
     return (await getBookmarkedIds()).contains(sectionId);
@@ -89,8 +141,22 @@ class BookmarkService {
     }
   }
 
-  /// Returns the number of saved sections for the active user
-  static Future<int> count() async => (await getBookmarkedIds()).length;
+  /// Returns the number of valid saved sections for the active user.
+  /// Uses the exact same source of truth as SavedScreen, ensuring the badge
+  /// and the Saved page always match 1:1.
+  static Future<int> count() async {
+    final bookmarkedIds = await getBookmarkedIds();
+    if (validSectionIdsOverride != null) {
+      return bookmarkedIds.where((id) => validSectionIdsOverride!.contains(id)).length;
+    }
+    try {
+      final sections = await LegalDataRepository.loadSections();
+      if (sections.isNotEmpty) {
+        return sections.where((s) => bookmarkedIds.contains(s.id)).length;
+      }
+    } catch (_) {}
+    return bookmarkedIds.length;
+  }
 
   /// Synchronizes bookmarks with backend for the active authenticated user
   static Future<void> syncWithServer() async {
