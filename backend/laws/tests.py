@@ -13,6 +13,7 @@ from laws.models import (
     LegalUpdateRecord,
     DatabaseSyncInfo,
     PublishedLegalUpdate,
+    AwarenessTopic,
 )
 from laws.updater import (
     approve_update,
@@ -982,6 +983,455 @@ class LegalUpdateWorkflowTests(TestCase):
         self.assertIn(expired_approved.id, all_ids)
         self.assertIn(expired_rejected.id, all_ids)
         self.assertIn(fresh_published.id, all_ids)
+
+
+class DynamicLegalAwarenessTests(TestCase):
+    """
+    Exhaustive tests for Dynamic Legal Awareness Synchronization Bridge & Admin Approval Workflow:
+    - Admin creates topic -> saved as pending_review
+    - Pending content strictly hidden from ordinary users & public sync
+    - Approved content remains hidden until explicit publication
+    - Published content increments server_version and is distributed via /api/laws/sync/
+    - Rejected content never appears in public APIs
+    - Statutory update creation stages as pending_review
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_superuser(
+            username="gov_admin",
+            email="admin@legalguide.gov.in",
+            password="secure_admin_password_123"
+        )
+        self.citizen = User.objects.create_user(
+            username="citizen_ramesh",
+            email="ramesh@example.com",
+            password="citizen_password_123"
+        )
+        self.sync_info = DatabaseSyncInfo.get_info()
+
+    def test_admin_submit_awareness_topic_creates_pending_record(self):
+        """Admin adds new topic -> saved as pending_review with official source verification."""
+        self.client.force_authenticate(user=self.admin)
+        payload = {
+            "topic_id": "tenant_rental_rights",
+            "title": "Tenant & Rental Rights",
+            "subtitle": "Rent agreements, security deposits, eviction protections & Model Tenancy Act",
+            "category": "Legal Awareness",
+            "icon_name": "home",
+            "accent_color": "#059669",
+            "official_source_name": "Ministry of Housing and Urban Affairs / Model Tenancy Act, 2021",
+            "official_source_url": "https://mohua.gov.in/",
+            "rights_json": [{"title": "Written Agreement", "description": "Mandatory written tenancy agreement."}],
+            "laws_json": [{"act_name": "Model Tenancy Act, 2021", "section_number": "4", "explanation": "Tenancy terms"}],
+        }
+        res = self.client.post("/api/admin/awareness/create/", payload, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["topic"]["status"], "pending_review")
+        self.assertEqual(res.data["topic"]["verification_status"], "verified")
+        self.assertEqual(res.data["topic"]["submitted_by"], "gov_admin")
+
+        # Verify DB state: stored in AwarenessTopic as pending_review
+        topic = AwarenessTopic.objects.get(topic_id="tenant_rental_rights")
+        self.assertEqual(topic.status, "pending_review")
+        self.assertIsNone(topic.published_at)
+
+    def test_ordinary_user_cannot_view_pending_or_rejected_awareness_topic(self):
+        """Pending and rejected topics are strictly excluded from public listing and public sync."""
+        AwarenessTopic.objects.create(
+            topic_id="pending_topic",
+            title="Pending Awareness Topic",
+            subtitle="Draft subtitle",
+            status="pending_review",
+            official_source_url="https://www.indiacode.gov.in/",
+        )
+        AwarenessTopic.objects.create(
+            topic_id="rejected_topic",
+            title="Rejected Awareness Topic",
+            subtitle="Rejected subtitle",
+            status="rejected",
+            rejection_reason="Unverified claim",
+            official_source_url="https://www.indiacode.gov.in/",
+        )
+
+        # 1. Unauthenticated / Citizen access to public /api/awareness/
+        res_public = self.client.get("/api/awareness/")
+        self.assertEqual(res_public.status_code, status.HTTP_200_OK)
+        topic_ids = [t["topic_id"] for t in res_public.data]
+        self.assertNotIn("pending_topic", topic_ids)
+        self.assertNotIn("rejected_topic", topic_ids)
+
+        # 2. Public /api/laws/sync/
+        res_sync = self.client.get("/api/laws/sync/")
+        self.assertEqual(res_sync.status_code, status.HTTP_200_OK)
+        sync_topic_ids = [t["topic_id"] for t in res_sync.data.get("awareness_topics", [])]
+        self.assertNotIn("pending_topic", sync_topic_ids)
+        self.assertNotIn("rejected_topic", sync_topic_ids)
+
+        # 3. Direct detail access to unapproved topic returns 404
+        res_detail = self.client.get("/api/awareness/pending_topic/")
+        self.assertEqual(res_detail.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_approved_awareness_topic_not_exposed_until_published(self):
+        """Approved topic is authorized but remains hidden until explicit publication."""
+        topic = AwarenessTopic.objects.create(
+            topic_id="airline_passenger_rights",
+            title="Airline Passenger Rights",
+            subtitle="Flight cancellation refunds, baggage delay compensation & DGCA CAR regulations",
+            status="pending_review",
+            official_source_url="https://www.dgca.gov.in/",
+        )
+
+        # Admin approves topic
+        self.client.force_authenticate(user=self.admin)
+        res_approve = self.client.post(f"/api/admin/awareness/{topic.id}/approve/")
+        self.assertEqual(res_approve.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_approve.data["topic"]["status"], "approved")
+
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, "approved")
+        self.assertEqual(topic.reviewed_by, "gov_admin")
+
+        # Citizen checks public endpoints -> STILL NOT VISIBLE
+        self.client.force_authenticate(user=self.citizen)
+        res_public = self.client.get("/api/awareness/")
+        self.assertEqual(len(res_public.data), 0)
+
+        res_sync = self.client.get("/api/laws/sync/")
+        sync_ids = [t["topic_id"] for t in res_sync.data.get("awareness_topics", [])]
+        self.assertNotIn("airline_passenger_rights", sync_ids)
+
+    def test_published_awareness_topic_included_in_sync_and_increments_version(self):
+        """Publishing approved topic bumps server_version and makes it available via /api/laws/sync/."""
+        topic = AwarenessTopic.objects.create(
+            topic_id="patient_rights_charter",
+            title="Patient Rights & Medical Protections",
+            subtitle="NHRC Patient Charter, emergency medical treatment & hospital billing transparency",
+            status="approved",
+            official_source_url="https://nhrc.nic.in/",
+        )
+        initial_version = DatabaseSyncInfo.get_info().server_version
+
+        # Admin publishes
+        self.client.force_authenticate(user=self.admin)
+        res_pub = self.client.post(f"/api/admin/awareness/{topic.id}/publish/")
+        self.assertEqual(res_pub.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_pub.data["topic"]["status"], "published")
+
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, "published")
+        self.assertIsNotNone(topic.published_at)
+
+        # DatabaseSyncInfo server_version bumped
+        new_version = DatabaseSyncInfo.get_info().server_version
+        self.assertGreater(new_version, initial_version)
+
+        # Now available to citizen via /api/laws/sync/
+        self.client.force_authenticate(user=self.citizen)
+        res_sync = self.client.get("/api/laws/sync/")
+        self.assertEqual(res_sync.status_code, status.HTTP_200_OK)
+        sync_topics = res_sync.data.get("awareness_topics", [])
+        sync_ids = [t["topic_id"] for t in sync_topics]
+        self.assertIn("patient_rights_charter", sync_ids)
+
+        # Also available in public awareness list
+        res_pub_list = self.client.get("/api/awareness/")
+        self.assertEqual(res_pub_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_pub_list.data), 1)
+        self.assertEqual(res_pub_list.data[0]["topic_id"], "patient_rights_charter")
+
+    def test_admin_reject_awareness_topic_stays_hidden(self):
+        """Admin rejecting a topic marks it rejected and it never appears in public content."""
+        topic = AwarenessTopic.objects.create(
+            topic_id="unsubstantiated_topic",
+            title="Fake Legal Topic",
+            subtitle="Bogus claims",
+            status="pending_review",
+            official_source_url="https://example.com/fake",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        res_reject = self.client.post(
+            f"/api/admin/awareness/{topic.id}/reject/",
+            {"reason": "Source URL is unofficial and claims contradict statutory law."},
+            format="json"
+        )
+        self.assertEqual(res_reject.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_reject.data["topic"]["status"], "rejected")
+
+        # Citizen cannot see it
+        self.client.force_authenticate(user=self.citizen)
+        res_public = self.client.get("/api/awareness/")
+        self.assertEqual(len(res_public.data), 0)
+
+    def test_admin_create_statutory_update_stages_as_pending(self):
+        """Admin proposes statutory law update via mobile API -> stages as pending_review."""
+        self.client.force_authenticate(user=self.admin)
+        payload = {
+            "act_name": "Bharatiya Nyaya Sanhita, 2023",
+            "section_number": "111",
+            "proposed_title": "Organised crime",
+            "proposed_legal_text": "Any continuing unlawful activity including kidnapping, robbery...",
+            "proposed_simple_explanation": "Severe punishment for syndicate and organised crime activities.",
+            "proposed_punishment": "Death or imprisonment for life if death caused; minimum 5 years otherwise.",
+            "source_name": "Official Gazette S.O. 850(E)",
+            "source_url": "https://www.indiacode.gov.in/",
+            "update_type": "new_section",
+        }
+        res = self.client.post("/api/admin/legal-updates/create/", payload, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["record"]["status"], "pending_review")
+        self.assertEqual(res.data["record"]["section_number"], "111")
+
+        # Ensure NOT created in LegalSection table yet
+        self.assertFalse(LegalSection.objects.filter(section_number="111").exists())
+
+    def test_ordinary_user_forbidden_from_admin_awareness_endpoints(self):
+        """Citizens and guests cannot access admin awareness management endpoints."""
+        self.client.force_authenticate(user=self.citizen)
+        res_create = self.client.post("/api/admin/awareness/create/", {"title": "Test"}, format="json")
+        self.assertEqual(res_create.status_code, status.HTTP_403_FORBIDDEN)
+
+        res_list = self.client.get("/api/admin/awareness/")
+        self.assertEqual(res_list.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_amend_published_awareness_topic_preserves_version_until_published(self):
+        """
+        When editing a published awareness topic:
+        1. Proposing changes stages them into pending_amendment without altering the published version.
+        2. Citizens continue seeing the original published version.
+        3. Approving amendment stages it for publication.
+        4. Publishing the amendment archives the original version into AwarenessTopicVersion,
+           updates the active topic, increments version number, and bumps sync server_version.
+        """
+        from laws.models import AwarenessTopicVersion
+
+        # 1. Create published topic v1
+        topic = AwarenessTopic.objects.create(
+            topic_id="traffic_rules_card",
+            title="Traffic Rules & Driver Rights",
+            subtitle="Original Subtitle v1",
+            category="Citizen Awareness",
+            status="published",
+            version=1,
+            official_source_url="https://morth.nic.in/",
+            official_source_name="Ministry of Road Transport & Highways",
+            rights_json=[{"right": "Challan rules"}],
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        # 2. Admin submits an amendment via the create/update endpoint
+        amendment_payload = {
+            "topic_id": "traffic_rules_card",
+            "title": "Traffic Rules & Driver Rights (Amended 2026)",
+            "subtitle": "Updated penalties under MV Act Amendment 2026",
+            "category": "Citizen Awareness",
+            "official_source_name": "Official Gazette S.O. 999",
+            "official_source_url": "https://morth.nic.in/gazette-2026",
+            "rights_json": [{"right": "Challan rules"}, {"right": "Electronic Challan Rules 2026"}],
+        }
+        res_amend = self.client.post("/api/admin/awareness/create/", amendment_payload, format="json")
+        self.assertEqual(res_amend.status_code, status.HTTP_200_OK)
+
+        # Verify topic remains published with original content for citizens
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, "published")
+        self.assertEqual(topic.title, "Traffic Rules & Driver Rights")  # NOT overwritten yet!
+        self.assertEqual(topic.subtitle, "Original Subtitle v1")
+        self.assertEqual(topic.version, 1)
+        self.assertEqual(topic.amendment_status, "pending_review")
+        self.assertIn("Traffic Rules & Driver Rights (Amended 2026)", topic.pending_amendment.get("title", ""))
+
+        # Check citizen view still sees v1
+        self.client.force_authenticate(user=self.citizen)
+        res_sync = self.client.get("/api/laws/sync/")
+        topic_in_sync = next(t for t in res_sync.data["awareness_topics"] if t["topic_id"] == "traffic_rules_card")
+        self.assertEqual(topic_in_sync["title"], "Traffic Rules & Driver Rights")
+        self.assertEqual(topic_in_sync["subtitle"], "Original Subtitle v1")
+
+        # 3. Admin approves the amendment
+        self.client.force_authenticate(user=self.admin)
+        res_approve = self.client.post(f"/api/admin/awareness/{topic.id}/approve/")
+        self.assertEqual(res_approve.status_code, status.HTTP_200_OK)
+        topic.refresh_from_db()
+        self.assertEqual(topic.amendment_status, "approved")
+        self.assertEqual(topic.status, "published")  # still published as v1 until explicit publish!
+
+        # 4. Admin publishes the amendment
+        sync_before = DatabaseSyncInfo.get_info().server_version
+        res_pub = self.client.post(f"/api/admin/awareness/{topic.id}/publish/")
+        self.assertEqual(res_pub.status_code, status.HTTP_200_OK)
+
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, "published")
+        self.assertEqual(topic.amendment_status, "none")
+        self.assertEqual(topic.version, 2)
+        self.assertEqual(topic.title, "Traffic Rules & Driver Rights (Amended 2026)")
+        self.assertEqual(topic.subtitle, "Updated penalties under MV Act Amendment 2026")
+
+        # Verify historical version was archived in AwarenessTopicVersion
+        historical_versions = AwarenessTopicVersion.objects.filter(topic=topic)
+        self.assertEqual(historical_versions.count(), 1)
+        archived = historical_versions.first()
+        self.assertEqual(archived.version, 1)
+        self.assertEqual(archived.title, "Traffic Rules & Driver Rights")
+        self.assertEqual(archived.subtitle, "Original Subtitle v1")
+        self.assertEqual(archived.status, "historical")
+
+        # Sync version bumped
+        self.assertGreater(DatabaseSyncInfo.get_info().server_version, sync_before)
+
+        # Audit log has entries
+        self.assertTrue(any(e.get("action") == "amendment_published" for e in topic.audit_log))
+
+    def test_rejecting_amendment_preserves_published_topic(self):
+        """Rejecting an amendment proposal preserves the active published version without disruption."""
+        topic = AwarenessTopic.objects.create(
+            topic_id="railway_rules_card",
+            title="Indian Railway Rules & Fines",
+            subtitle="Original Railway Rules",
+            status="published",
+            version=1,
+            official_source_url="https://indianrailways.gov.in/",
+            pending_amendment={"title": "Proposed Railway Change"},
+            amendment_status="pending_review",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        res_reject = self.client.post(
+            f"/api/admin/awareness/{topic.id}/reject/",
+            {"reason": "Proposed fines do not match official railway circular."},
+            format="json",
+        )
+        self.assertEqual(res_reject.status_code, status.HTTP_200_OK)
+
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, "published")  # Active published version untouched
+        self.assertEqual(topic.amendment_status, "rejected")
+        self.assertEqual(topic.amendment_rejection_reason, "Proposed fines do not match official railway circular.")
+        self.assertEqual(topic.title, "Indian Railway Rules & Fines")
+
+
+class AdminSectionStatusSeparationTests(TestCase):
+    """Tests for 4-status separation across Admin Legal Database & Legal Sections APIs."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_superuser(
+            username="status_admin",
+            email="status_admin@legalguide.gov.in",
+            password="secure_password_123",
+        )
+        self.citizen = User.objects.create_user(
+            username="status_citizen",
+            email="citizen@example.com",
+            password="citizen_password_123",
+        )
+        self.cat = Category.objects.create(name="Criminal Law")
+        self.active_law = Law.objects.create(
+            name="Motor Vehicles Act, 1988",
+            short_name="MV Act",
+            category=self.cat,
+            status="current",
+        )
+        self.repealed_law = Law.objects.create(
+            name="Indian Penal Code, 1860",
+            short_name="IPC 1860",
+            category=self.cat,
+            status="repealed",
+        )
+        self.sec_current = LegalSection.objects.create(
+            law=self.active_law,
+            section_number="Section 130",
+            title="Production of Licence",
+            legal_text="Driver shall produce licence on demand.",
+            simple_explanation="Carry or show your licence digitally.",
+            status="current",
+        )
+        self.sec_amended = LegalSection.objects.create(
+            law=self.active_law,
+            section_number="Section 185",
+            title="Drunken Driving",
+            legal_text="Driving under influence.",
+            simple_explanation="Heavy fine and imprisonment.",
+            amendment_info="Amended by Motor Vehicles (Amendment) Act, 2019",
+            status="amended",
+        )
+        self.sec_historical = LegalSection.objects.create(
+            law=self.repealed_law,
+            section_number="Section 498A",
+            title="Cruelty to Woman",
+            legal_text="Cruelty by husband or relatives.",
+            simple_explanation="Retained for pre-July 2024 cases.",
+            amendment_info="Replaced by BNS Sections 85 & 86 w.e.f. 01-07-2024.",
+            previous_version_ref="Now BNS Sections 85 & 86",
+            status="historical",
+        )
+        self.sec_repealed = LegalSection.objects.create(
+            law=self.repealed_law,
+            section_number="Section 420",
+            title="Cheating",
+            legal_text="Cheating and dishonestly inducing delivery.",
+            simple_explanation="Repealed by BNS 2023.",
+            amendment_info="Repealed by BNS 2023 s. 358 w.e.f. 01-07-2024.",
+            previous_version_ref="Now BNS Section 318",
+            status="repealed",
+        )
+
+    def test_admin_database_status_filters_match_laws_with_section_statuses(self):
+        self.client.force_authenticate(user=self.admin)
+
+        res_amended = self.client.get("/api/admin/legal-database/?status=amended")
+        self.assertEqual(res_amended.status_code, status.HTTP_200_OK)
+        self.assertEqual([a["id"] for a in res_amended.data["acts"]], [self.active_law.id])
+
+        res_hist = self.client.get("/api/admin/legal-database/?status=historical")
+        self.assertEqual(res_hist.status_code, status.HTTP_200_OK)
+        self.assertEqual([a["id"] for a in res_hist.data["acts"]], [self.repealed_law.id])
+
+        res_curr = self.client.get("/api/admin/legal-database/?status=current")
+        self.assertEqual(res_curr.status_code, status.HTTP_200_OK)
+        self.assertEqual([a["id"] for a in res_curr.data["acts"]], [self.active_law.id])
+
+        res_rep = self.client.get("/api/admin/legal-database/?status=repealed")
+        self.assertEqual(res_rep.status_code, status.HTTP_200_OK)
+        self.assertEqual([a["id"] for a in res_rep.data["acts"]], [self.repealed_law.id])
+
+    def test_admin_sections_endpoint_isolates_statuses_and_requires_admin(self):
+        self.client.force_authenticate(user=self.citizen)
+        res_forbidden = self.client.get("/api/admin/legal-sections/?status=amended")
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.admin)
+        for st, expected_id in [
+            ("current", self.sec_current.id),
+            ("amended", self.sec_amended.id),
+            ("historical", self.sec_historical.id),
+            ("repealed", self.sec_repealed.id),
+        ]:
+            res = self.client.get(f"/api/admin/legal-sections/?status={st}")
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            ids = [s["id"] for s in res.data["sections"]]
+            self.assertEqual(ids, [expected_id])
+            sec_payload = res.data["sections"][0]
+            self.assertIn("law_name", sec_payload)
+            self.assertIn("law_short_name", sec_payload)
+            self.assertIn("category_name", sec_payload)
+            self.assertIn("amendment_info", sec_payload)
+            self.assertIn("previous_version_ref", sec_payload)
+            self.assertEqual(sec_payload["status"], st)
+
+    def test_public_sync_and_sections_preserve_all_four_statuses(self):
+        res_sync = self.client.get("/api/laws/sync/")
+        self.assertEqual(res_sync.status_code, status.HTTP_200_OK)
+        statuses = {s["id"]: s["status"] for s in res_sync.data["sections"]}
+        self.assertEqual(statuses[self.sec_current.id], "current")
+        self.assertEqual(statuses[self.sec_amended.id], "amended")
+        self.assertEqual(statuses[self.sec_historical.id], "historical")
+        self.assertEqual(statuses[self.sec_repealed.id], "repealed")
+
+
 
 
 

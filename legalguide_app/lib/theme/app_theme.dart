@@ -47,6 +47,69 @@ const _defaultCategoryStyle = CategoryStyle(AppColors.accent, Icons.balance_roun
 CategoryStyle categoryStyleFor(String categoryName) =>
     _categoryStyles[categoryName] ?? _defaultCategoryStyle;
 
+class LegalStatusStyle {
+  final String statusKey;
+  final String title;
+  final String explanation;
+  final Color color;
+  final Color darkColor;
+  final IconData icon;
+
+  const LegalStatusStyle({
+    required this.statusKey,
+    required this.title,
+    required this.explanation,
+    required this.color,
+    required this.darkColor,
+    required this.icon,
+  });
+}
+
+const List<LegalStatusStyle> legalSectionStatuses = [
+  LegalStatusStyle(
+    statusKey: 'current',
+    title: 'Current Sections',
+    explanation: 'Legal provisions that are currently in force.',
+    color: AppColors.success,
+    darkColor: Color(0xFF22C55E),
+    icon: Icons.check_circle_rounded,
+  ),
+  LegalStatusStyle(
+    statusKey: 'amended',
+    title: 'Changed Law Sections',
+    explanation:
+        'Legal provisions whose wording or rules have been changed. They may still be in force.',
+    color: Color(0xFF2563EB),
+    darkColor: Color(0xFF3B82F6),
+    icon: Icons.edit_note_rounded,
+  ),
+  LegalStatusStyle(
+    statusKey: 'historical',
+    title: 'Previous Law Sections',
+    explanation:
+        'Earlier legal provisions retained for historical reference or cases relating to the past.',
+    color: Color(0xFF475569),
+    darkColor: Color(0xFF94A3B8),
+    icon: Icons.history_rounded,
+  ),
+  LegalStatusStyle(
+    statusKey: 'repealed',
+    title: 'No Longer in Force',
+    explanation: 'Legal provisions that are no longer legally operative.',
+    color: AppColors.danger,
+    darkColor: Color(0xFFF59E0B),
+    icon: Icons.remove_circle_rounded,
+  ),
+];
+
+LegalStatusStyle legalSectionStatusStyleFor(String status) {
+  final normalized = status.trim().toLowerCase();
+  for (final s in legalSectionStatuses) {
+    if (s.statusKey == normalized) return s;
+  }
+  return legalSectionStatuses.first;
+}
+
 class AppRadius {
   static const card = 18.0;
   static const chip = 12.0;

@@ -8,6 +8,7 @@ from .models import (
     LegalUpdateRecord,
     DatabaseSyncInfo,
     PublishedLegalUpdate,
+    AwarenessTopic,
 )
 
 
@@ -35,6 +36,10 @@ class LegalSectionSerializer(serializers.ModelSerializer):
     )
     law_short_name = serializers.CharField(
         source="law.short_name",
+        read_only=True
+    )
+    category_name = serializers.CharField(
+        source="law.category.name",
         read_only=True
     )
 
@@ -172,3 +177,18 @@ class PublishedLegalUpdateSerializer(serializers.ModelSerializer):
             'published_at',
             'last_verified_at',
         ]
+
+
+class AwarenessTopicSerializer(serializers.ModelSerializer):
+    status_display = serializers.CharField(
+        source='get_status_display',
+        read_only=True
+    )
+    verification_status_display = serializers.CharField(
+        source='get_verification_status_display',
+        read_only=True
+    )
+
+    class Meta:
+        model = AwarenessTopic
+        fields = '__all__'

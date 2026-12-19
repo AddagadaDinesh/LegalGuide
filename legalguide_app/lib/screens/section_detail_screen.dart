@@ -485,9 +485,10 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
   }
 
   Widget _buildHeaderCard(LegalSection s) {
-    final statusColor = s.isHistorical
-        ? AppColors.warning
-        : (s.isRepealed ? AppColors.danger : AppColors.success);
+    final statusStyle = legalSectionStatusStyleFor(s.status);
+    final statusColor = statusStyle.color;
+    final amendNote = s.amendmentInfo.trim();
+    final prevRef = (s.previousVersionRef ?? '').trim();
 
     return Container(
       width: double.infinity,
@@ -495,7 +496,9 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(
+          color: s.isCurrent ? AppColors.border : statusColor.withValues(alpha: 0.4),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -536,16 +539,24 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.15),
+                  color: statusColor.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: statusColor.withValues(alpha: 0.35)),
                 ),
-                child: Text(
-                  s.statusDisplayLabel,
-                  style: GoogleFonts.inter(
-                    color: statusColor,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 11,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(statusStyle.icon, size: 13, color: statusColor),
+                    const SizedBox(width: 4),
+                    Text(
+                      s.statusDisplayLabel,
+                      style: GoogleFonts.inter(
+                        color: statusColor,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Container(
@@ -582,6 +593,52 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
                   ),
                 ),
             ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: statusColor.withValues(alpha: 0.3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.statusExplanation,
+                  style: GoogleFonts.inter(
+                    color: statusColor,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+                if (amendNote.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    amendNote,
+                    style: GoogleFonts.inter(
+                      color: AppColors.textPrimary,
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+                if (prevRef.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    prevRef,
+                    style: GoogleFonts.inter(
+                      color: statusColor,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ],
       ),

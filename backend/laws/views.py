@@ -17,6 +17,8 @@ from .models import (
     LegalUpdateRecord,
     DatabaseSyncInfo,
     PublishedLegalUpdate,
+    AwarenessTopic,
+    AwarenessTopicVersion,
 )
 from .serializers import (
     CategorySerializer,
@@ -27,6 +29,7 @@ from .serializers import (
     LegalUpdateRecordSerializer,
     DatabaseSyncInfoSerializer,
     PublishedLegalUpdateSerializer,
+    AwarenessTopicSerializer,
 )
 from .updater import (
     check_official_sources,
@@ -163,6 +166,7 @@ class LegalSyncView(APIView):
             sections_qs = LegalSection.objects.filter(updated_at__gt=since_dt, status__in=valid_published_statuses)
             matters_qs = LegalMatter.objects.filter(updated_at__gt=since_dt)
             versions_qs = LegalSectionVersion.objects.filter(archived_at__gt=since_dt)
+            awareness_qs = AwarenessTopic.objects.filter(status="published", enabled=True, updated_at__gt=since_dt)
             is_incremental = True
         else:
             categories_qs = Category.objects.all()
@@ -170,6 +174,7 @@ class LegalSyncView(APIView):
             sections_qs = LegalSection.objects.filter(status__in=valid_published_statuses)
             matters_qs = LegalMatter.objects.all()
             versions_qs = LegalSectionVersion.objects.all()
+            awareness_qs = AwarenessTopic.objects.filter(status="published", enabled=True)
             is_incremental = False
 
         # Deleted / repealed section IDs
@@ -189,6 +194,7 @@ class LegalSyncView(APIView):
             "sections": LegalSectionSerializer(sections_qs, many=True).data,
             "matters": LegalMatterSerializer(matters_qs, many=True).data,
             "versions": LegalSectionVersionSerializer(versions_qs, many=True).data,
+            "awareness_topics": AwarenessTopicSerializer(awareness_qs, many=True).data,
             "deleted_section_ids": deleted_ids if is_incremental else [],
         }, status=status.HTTP_200_OK)
 
@@ -623,9 +629,16 @@ class AdminLegalDatabaseView(APIView):
                 Q(category__name__icontains=search_query)
             )
 
-        status_filter = request.query_params.get("status", "").strip()
-        if status_filter and status_filter.lower() != "all":
-            acts_qs = acts_qs.filter(status=status_filter.lower())
+        status_filter = request.query_params.get("status", "").strip().lower()
+        if status_filter and status_filter != "all":
+            if status_filter in ["amended", "historical"]:
+                acts_qs = acts_qs.filter(sections__status=status_filter).distinct()
+            elif status_filter in ["current", "repealed"]:
+                acts_qs = acts_qs.filter(
+                    Q(sections__status=status_filter) | Q(status=status_filter)
+                ).distinct()
+            else:
+                acts_qs = acts_qs.none()
 
         domain_filter = request.query_params.get("domain", "").strip()
         if domain_filter and domain_filter.lower() != "all":
@@ -676,6 +689,51 @@ class AdminLegalDatabaseView(APIView):
             "acts": acts_list,
         })
         return Response(overview, status=status.HTTP_200_OK)
+
+
+class AdminLegalSectionsView(APIView):
+    """
+    Admin-only endpoint returning canonical LegalSection records filtered by
+    status (current, amended, historical, repealed), law_id, or search query.
+    Never exposes pending LegalUpdateRecord drafts.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def get(self, request):
+        from django.db.models import Q
+        valid_statuses = ["current", "amended", "historical", "repealed"]
+        qs = LegalSection.objects.filter(status__in=valid_statuses).select_related("law", "law__category")
+
+        status_param = request.query_params.get("status", "").strip().lower()
+        if status_param and status_param != "all":
+            if status_param in valid_statuses:
+                qs = qs.filter(status=status_param)
+            else:
+                qs = qs.none()
+
+        law_id = request.query_params.get("law_id", "").strip()
+        if law_id:
+            qs = qs.filter(law_id=law_id)
+
+        search_query = request.query_params.get("search", "").strip()
+        if search_query:
+            qs = qs.filter(
+                Q(section_number__icontains=search_query) |
+                Q(title__icontains=search_query) |
+                Q(simple_explanation__icontains=search_query) |
+                Q(amendment_info__icontains=search_query) |
+                Q(previous_version_ref__icontains=search_query) |
+                Q(law__name__icontains=search_query) |
+                Q(law__short_name__icontains=search_query)
+            )
+
+        qs = qs.order_by("law_id", "id").distinct()
+        return Response({
+            "count": qs.count(),
+            "status_filter": status_param or "all",
+            "sections": LegalSectionSerializer(qs, many=True).data,
+        }, status=status.HTTP_200_OK)
 
 
 class AdminPublishedUpdatesView(APIView):
@@ -849,3 +907,503 @@ class AdminSectionMediaUpdateView(APIView):
             "message": f"Media and educational content for {section.section_number} updated and published to server.",
             "section": LegalSectionSerializer(section).data,
         }, status=status.HTTP_200_OK)
+
+
+# ─────────────────────────────────────────────────────────
+# PUBLIC / USER AWARENESS ENDPOINTS
+# ─────────────────────────────────────────────────────────
+
+class PublicAwarenessTopicListView(APIView):
+    """
+    Returns only published, active Legal Awareness topics for mobile users.
+    Pending, rejected, or unapproved records are NEVER returned.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        topics = AwarenessTopic.objects.filter(status="published", enabled=True).order_by("display_order", "id")
+        return Response(AwarenessTopicSerializer(topics, many=True).data, status=status.HTTP_200_OK)
+
+
+class PublicAwarenessTopicDetailView(APIView):
+    """
+    Returns a single published, active Legal Awareness topic by topic_id.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request, topic_id):
+        try:
+            topic = AwarenessTopic.objects.get(topic_id=topic_id, status="published", enabled=True)
+            return Response(AwarenessTopicSerializer(topic).data, status=status.HTTP_200_OK)
+        except AwarenessTopic.DoesNotExist:
+            return Response({"error": "Topic not found or not published."}, status=status.HTTP_404_NOT_FOUND)
+
+
+# ─────────────────────────────────────────────────────────
+# ADMIN AWARENESS MANAGEMENT ENDPOINTS
+# ─────────────────────────────────────────────────────────
+
+class AdminCreateAwarenessTopicView(APIView):
+    """
+    Allows an authorized administrator to propose or create a new Legal Awareness topic.
+    Sets status='pending_review' so it enters the Admin Review pipeline.
+    Does NOT publish or expose to ordinary users until approved and explicitly published.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def post(self, request):
+        data = request.data
+        topic_id = (data.get("topic_id") or "").strip().lower()
+        title = (data.get("title") or "").strip()
+        subtitle = (data.get("subtitle") or "").strip()
+        source_url = (data.get("official_source_url") or "").strip()
+
+        if not title:
+            return Response({"error": "Title is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not subtitle:
+            return Response({"error": "Subtitle is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Generate slug if empty
+        if not topic_id:
+            import re
+            topic_id = re.sub(r'[^a-z0-9]+', '_', title.lower()).strip('_')
+
+        # Source verification
+        verification_status = "unverified"
+        if source_url.startswith("http"):
+            verification_status = "verified"
+
+        admin_user = request.user.username if request.user else "admin"
+
+        existing = AwarenessTopic.objects.filter(topic_id=topic_id).first()
+        if existing and existing.status == "published":
+            # Preserve existing published version for all citizens.
+            # Stage amendment for admin review.
+            existing.pending_amendment = {
+                "title": title,
+                "title_te": data.get("title_te", existing.title_te),
+                "title_hi": data.get("title_hi", existing.title_hi),
+                "subtitle": subtitle,
+                "subtitle_te": data.get("subtitle_te", existing.subtitle_te),
+                "subtitle_hi": data.get("subtitle_hi", existing.subtitle_hi),
+                "category": data.get("category", existing.category),
+                "rights_json": data.get("rights_json", existing.rights_json),
+                "laws_json": data.get("laws_json", existing.laws_json),
+                "scenarios_json": data.get("scenarios_json", existing.scenarios_json),
+                "sources_json": data.get("sources_json", existing.sources_json),
+                "official_source_name": data.get("official_source_name", existing.official_source_name),
+                "official_source_url": source_url or existing.official_source_url,
+            }
+            existing.amendment_status = "pending_review"
+            existing.amendment_submitted_by = admin_user
+            if not isinstance(existing.audit_log, list):
+                existing.audit_log = []
+            existing.audit_log.append({
+                "action": "amendment_submitted",
+                "by": admin_user,
+                "timestamp": timezone.now().isoformat(),
+                "source_name": data.get("official_source_name", existing.official_source_name),
+                "source_url": source_url or existing.official_source_url,
+                "verification_status": verification_status,
+            })
+            existing.save()
+            return Response({
+                "message": f"Amendment proposal for published topic '{existing.title}' submitted. Active version remains published while proposal awaits admin review.",
+                "topic": AwarenessTopicSerializer(existing).data,
+            }, status=status.HTTP_200_OK)
+
+        initial_audit = [{
+            "action": "submitted",
+            "by": admin_user,
+            "timestamp": timezone.now().isoformat(),
+            "source_name": data.get("official_source_name", "Official Government Gazette"),
+            "source_url": source_url or "https://www.indiacode.gov.in/",
+            "verification_status": verification_status,
+        }]
+
+        topic, created = AwarenessTopic.objects.update_or_create(
+            topic_id=topic_id,
+            defaults={
+                "title": title,
+                "title_te": data.get("title_te", ""),
+                "title_hi": data.get("title_hi", ""),
+                "subtitle": subtitle,
+                "subtitle_te": data.get("subtitle_te", ""),
+                "subtitle_hi": data.get("subtitle_hi", ""),
+                "category": data.get("category", "Legal Awareness"),
+                "icon_name": data.get("icon_name", "shield"),
+                "accent_color": data.get("accent_color", "#0D9488"),
+                "gradient_colors": data.get("gradient_colors", []),
+                "helpline_number": data.get("helpline_number", ""),
+                "helpline_label": data.get("helpline_label", ""),
+                "portal_name": data.get("portal_name", ""),
+                "portal_url": data.get("portal_url", ""),
+                "rights_json": data.get("rights_json", []),
+                "laws_json": data.get("laws_json", []),
+                "scenarios_json": data.get("scenarios_json", []),
+                "sources_json": data.get("sources_json", []),
+                "official_source_name": data.get("official_source_name", "Official Government Gazette"),
+                "official_source_url": source_url or "https://www.indiacode.gov.in/",
+                "status": "pending_review",  # ALWAYS pending review on creation
+                "verification_status": verification_status,
+                "display_order": data.get("display_order", 10),
+                "enabled": data.get("enabled", True),
+                "submitted_by": admin_user,
+                "audit_log": initial_audit,
+            }
+        )
+
+        return Response({
+            "message": f"Legal Awareness topic '{topic.title}' submitted for review. It is saved in Pending Review.",
+            "topic": AwarenessTopicSerializer(topic).data,
+        }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class AdminAwarenessTopicListView(APIView):
+    """
+    Lists all Legal Awareness topics for administrators with status filtering.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def get(self, request):
+        status_param = request.query_params.get("status")
+        qs = AwarenessTopic.objects.all().order_by("display_order", "-updated_at")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return Response({
+            "count": qs.count(),
+            "topics": AwarenessTopicSerializer(qs, many=True).data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminAwarenessTopicDetailView(APIView):
+    """
+    Allows administrator to preview and edit a topic before approval.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def get(self, request, pk):
+        try:
+            topic = AwarenessTopic.objects.get(pk=pk)
+            return Response(AwarenessTopicSerializer(topic).data, status=status.HTTP_200_OK)
+        except AwarenessTopic.DoesNotExist:
+            return Response({"error": "Topic not found."}, status=status.HTTP_404_NOT_FOUND)
+
+    def patch(self, request, pk):
+        try:
+            topic = AwarenessTopic.objects.get(pk=pk)
+        except AwarenessTopic.DoesNotExist:
+            return Response({"error": "Topic not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        for key, val in request.data.items():
+            if hasattr(topic, key) and key not in ["id", "pk", "created_at"]:
+                setattr(topic, key, val)
+        topic.save()
+        return Response(AwarenessTopicSerializer(topic).data, status=status.HTTP_200_OK)
+
+
+class AdminApproveAwarenessTopicView(APIView):
+    """
+    Approves a pending Legal Awareness topic or its pending amendment.
+    Sets status='approved' (or amendment_status='approved'). Does NOT publish immediately.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def post(self, request, pk):
+        try:
+            topic = AwarenessTopic.objects.get(pk=pk)
+        except AwarenessTopic.DoesNotExist:
+            return Response({"error": "Topic not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        admin_user = request.user.username if request.user else "admin"
+
+        if topic.amendment_status == "pending_review":
+            topic.amendment_status = "approved"
+            topic.amendment_admin_notes = f"{topic.amendment_admin_notes or ''}\n[Approved by {admin_user}]".strip()
+            log = list(topic.audit_log or [])
+            log.append({
+                "action": "amendment_approved",
+                "by": admin_user,
+                "timestamp": timezone.now().isoformat(),
+                "amendment_details": topic.pending_amendment,
+            })
+            topic.audit_log = log
+            topic.save()
+            return Response({
+                "message": f"Amendment for topic '{topic.title}' approved. Ready for explicit publication.",
+                "topic": AwarenessTopicSerializer(topic).data,
+            }, status=status.HTTP_200_OK)
+
+        if topic.status == "rejected":
+            return Response({"error": "Rejected topic cannot be approved."}, status=status.HTTP_400_BAD_REQUEST)
+        if topic.status == "published":
+            return Response({"error": "Topic is already published and has no pending amendment."}, status=status.HTTP_400_BAD_REQUEST)
+
+        topic.status = "approved"
+        topic.reviewed_by = admin_user
+        topic.admin_notes = f"{topic.admin_notes}\n[Approved by {admin_user}]".strip()
+        log = list(topic.audit_log or [])
+        log.append({
+            "action": "approved",
+            "by": admin_user,
+            "timestamp": timezone.now().isoformat(),
+        })
+        topic.audit_log = log
+        topic.save()
+
+        return Response({
+            "message": f"Topic '{topic.title}' approved. Ready for explicit publication.",
+            "topic": AwarenessTopicSerializer(topic).data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminRejectAwarenessTopicView(APIView):
+    """
+    Rejects a pending Legal Awareness topic or its pending amendment with mandatory rejection reason.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def post(self, request, pk):
+        try:
+            topic = AwarenessTopic.objects.get(pk=pk)
+        except AwarenessTopic.DoesNotExist:
+            return Response({"error": "Topic not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        reason = request.data.get("reason", "").strip()
+        if not reason:
+            return Response({"error": "A rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        admin_user = request.user.username if request.user else "admin"
+
+        if topic.amendment_status in ["pending_review", "approved"]:
+            topic.amendment_status = "rejected"
+            topic.amendment_rejection_reason = reason
+            log = list(topic.audit_log or [])
+            log.append({
+                "action": "amendment_rejected",
+                "by": admin_user,
+                "timestamp": timezone.now().isoformat(),
+                "reason": reason,
+            })
+            topic.audit_log = log
+            topic.save()
+            return Response({
+                "message": f"Amendment for topic '{topic.title}' rejected. Published version remains active.",
+                "topic": AwarenessTopicSerializer(topic).data,
+            }, status=status.HTTP_200_OK)
+
+        topic.status = "rejected"
+        topic.rejection_reason = reason
+        topic.reviewed_by = admin_user
+        log = list(topic.audit_log or [])
+        log.append({
+            "action": "rejected",
+            "by": admin_user,
+            "timestamp": timezone.now().isoformat(),
+            "reason": reason,
+        })
+        topic.audit_log = log
+        topic.save()
+
+        return Response({
+            "message": f"Topic '{topic.title}' rejected.",
+            "topic": AwarenessTopicSerializer(topic).data,
+        }, status=status.HTTP_200_OK)
+
+
+class AdminPublishAwarenessTopicView(APIView):
+    """
+    Publishes an approved Legal Awareness topic or an approved amendment.
+    Sets status='published', archives prior version to AwarenessTopicVersion if amendment,
+    increments version and sync server_version.
+    Immediately available in /api/laws/sync/ for all mobile clients.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def post(self, request, pk):
+        try:
+            topic = AwarenessTopic.objects.get(pk=pk)
+        except AwarenessTopic.DoesNotExist:
+            return Response({"error": "Topic not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        admin_user = request.user.username if request.user else "admin"
+
+        if topic.amendment_status == "approved":
+            # 1. Archive current published snapshot to AwarenessTopicVersion
+            AwarenessTopicVersion.objects.create(
+                topic=topic,
+                version=topic.version,
+                title=topic.title,
+                subtitle=topic.subtitle,
+                category=topic.category,
+                rights_json=topic.rights_json,
+                laws_json=topic.laws_json,
+                scenarios_json=topic.scenarios_json,
+                sources_json=topic.sources_json,
+                official_source_name=topic.official_source_name,
+                official_source_url=topic.official_source_url,
+                status="historical",
+                verified_by=admin_user,
+            )
+
+            # 2. Apply fields from pending_amendment
+            amendment = topic.pending_amendment or {}
+            for field in [
+                "title", "title_te", "title_hi",
+                "subtitle", "subtitle_te", "subtitle_hi",
+                "category", "rights_json", "laws_json", "scenarios_json", "sources_json",
+                "official_source_name", "official_source_url", "icon_name", "accent_color",
+                "gradient_colors", "helpline_number", "helpline_label", "portal_name", "portal_url",
+                "display_order", "enabled"
+            ]:
+                if field in amendment:
+                    setattr(topic, field, amendment[field])
+
+            topic.version += 1
+            topic.pending_amendment = {}
+            topic.amendment_status = "none"
+            topic.amendment_submitted_by = ""
+            topic.amendment_rejection_reason = ""
+            topic.status = "published"
+            topic.published_at = timezone.now()
+            topic.published_by = admin_user
+
+            log = list(topic.audit_log or [])
+            log.append({
+                "action": "amendment_published",
+                "by": admin_user,
+                "timestamp": timezone.now().isoformat(),
+                "new_version": topic.version,
+            })
+            topic.audit_log = log
+            topic.save()
+
+            # Bump global database sync server version
+            sync_info = DatabaseSyncInfo.get_info()
+            sync_info.server_version += 1
+            sync_info.last_sync_date = timezone.now()
+            sync_info.save()
+
+            return Response({
+                "message": f"Amendment for topic '{topic.title}' published successfully as v{topic.version}. Prior version archived.",
+                "topic": AwarenessTopicSerializer(topic).data,
+            }, status=status.HTTP_200_OK)
+
+        if topic.status != "approved":
+            return Response(
+                {"error": f"Topic must be approved before publication. Current status: '{topic.status}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        topic.status = "published"
+        topic.published_at = timezone.now()
+        topic.published_by = admin_user
+        topic.version = max(topic.version, 1)
+
+        log = list(topic.audit_log or [])
+        log.append({
+            "action": "published",
+            "by": admin_user,
+            "timestamp": timezone.now().isoformat(),
+            "version": topic.version,
+        })
+        topic.audit_log = log
+        topic.save()
+
+        # Bump global database sync server version so all mobile clients detect new version
+        sync_info = DatabaseSyncInfo.get_info()
+        sync_info.server_version += 1
+        sync_info.last_sync_date = timezone.now()
+        sync_info.save()
+
+        return Response({
+            "message": f"Topic '{topic.title}' published successfully. Synchronized to mobile clients.",
+            "topic": AwarenessTopicSerializer(topic).data,
+        }, status=status.HTTP_200_OK)
+
+
+# ─────────────────────────────────────────────────────────
+# ADMIN STATUTORY LAW PROPOSAL ENDPOINT
+# ─────────────────────────────────────────────────────────
+
+class AdminCreateUpdateView(APIView):
+    """
+    Allows administrators to propose or create a new statutory law/section update.
+    Stages it as LegalUpdateRecord with status='pending_review'.
+    Requires official source URL and valid section parameters.
+    Does NOT insert into LegalSection until approved and published.
+    ADMIN ONLY.
+    """
+    permission_classes = [IsLegalAdministrator]
+
+    def post(self, request):
+        data = request.data
+        act_name = (data.get("act_name") or "").strip()
+        section_number = (data.get("section_number") or "").strip()
+        proposed_title = (data.get("proposed_title") or "").strip()
+        proposed_legal_text = (data.get("proposed_legal_text") or "").strip()
+        proposed_simple_explanation = (data.get("proposed_simple_explanation") or "").strip()
+        proposed_punishment = (data.get("proposed_punishment") or "").strip()
+        source_name = (data.get("source_name") or "India Code / Official Gazette").strip()
+        source_url = (data.get("source_url") or "").strip()
+        update_type = data.get("update_type", "new_section")
+
+        if not act_name:
+            return Response({"error": "Act name is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not section_number:
+            return Response({"error": "Section number is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not proposed_title:
+            return Response({"error": "Proposed title is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not proposed_legal_text:
+            return Response({"error": "Proposed legal text is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not source_url or not source_url.startswith("http"):
+            return Response({"error": "A valid official source URL (http/https) is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Look up existing law if present
+        law = (
+            Law.objects.filter(name__iexact=act_name).first()
+            or Law.objects.filter(short_name__iexact=act_name).first()
+        )
+        existing_section = None
+        if law:
+            existing_section = LegalSection.objects.filter(law=law, section_number=section_number).first()
+
+        admin_user = request.user.username if request.user else "admin"
+        initial_audit = [{
+            "action": "submitted",
+            "by": admin_user,
+            "timestamp": timezone.now().isoformat(),
+            "source_name": source_name,
+            "source_url": source_url,
+            "update_type": update_type,
+            "verification_status": "verified",
+        }]
+
+        record = LegalUpdateRecord.objects.create(
+            act_name=act_name,
+            law=law,
+            section=existing_section,
+            section_number=section_number,
+            proposed_title=proposed_title,
+            proposed_legal_text=proposed_legal_text,
+            proposed_simple_explanation=proposed_simple_explanation,
+            proposed_punishment=proposed_punishment,
+            source_name=source_name,
+            source_url=source_url,
+            update_type=update_type,
+            status="pending_review",
+            verification_status="verified",
+            detected_diff="Newly proposed legal provision via Admin App." if not existing_section else "Proposed amendment to active section.",
+            audit_log=initial_audit,
+        )
+
+        return Response({
+            "message": f"Legal update for {act_name} Section {section_number} submitted for review.",
+            "record": LegalUpdateRecordSerializer(record).data,
+        }, status=status.HTTP_201_CREATED)

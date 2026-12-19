@@ -5,12 +5,18 @@ import '../localization/app_strings.dart';
 import '../models/law.dart';
 import '../models/legal_section.dart';
 import '../repositories/legal_data_repository.dart';
+import '../theme/app_theme.dart';
 import 'admin_section_detail_screen.dart';
 
 class AdminActDetailScreen extends StatefulWidget {
   final Law act;
+  final String? initialStatusFilter;
 
-  const AdminActDetailScreen({super.key, required this.act});
+  const AdminActDetailScreen({
+    super.key,
+    required this.act,
+    this.initialStatusFilter,
+  });
 
   @override
   State<AdminActDetailScreen> createState() => _AdminActDetailScreenState();
@@ -20,11 +26,24 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
   bool _isLoading = true;
   List<LegalSection> _sections = [];
   String? _errorMessage;
+  late String _selectedStatusFilter;
 
   @override
   void initState() {
     super.initState();
+    final initial = widget.initialStatusFilter?.trim().toLowerCase();
+    _selectedStatusFilter = (initial != null &&
+            ['current', 'amended', 'historical', 'repealed'].contains(initial))
+        ? initial
+        : 'all';
     _loadSections();
+  }
+
+  List<LegalSection> get _filteredSections {
+    if (_selectedStatusFilter == 'all') return _sections;
+    return _sections
+        .where((s) => s.status.trim().toLowerCase() == _selectedStatusFilter)
+        .toList();
   }
 
   Future<void> _loadSections() async {
@@ -52,18 +71,60 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
   }
 
   Color _getStatusColor(String status) {
-    switch (status.toLowerCase()) {
-      case 'current':
-        return const Color(0xFF22C55E);
-      case 'amended':
-        return const Color(0xFF3B82F6);
-      case 'historical':
-        return const Color(0xFF94A3B8);
-      case 'repealed':
-        return const Color(0xFFF59E0B);
-      default:
-        return const Color(0xFF818CF8);
-    }
+    return legalSectionStatusStyleFor(status).darkColor;
+  }
+
+  String _getStatusLabel(String status) {
+    return tr(legalSectionStatusStyleFor(status).title);
+  }
+
+  Widget _buildStatusFilterChip({
+    required String label,
+    required String value,
+    Color? dotColor,
+    int? count,
+  }) {
+    final isSelected = _selectedStatusFilter == value;
+    final activeColor = dotColor ?? const Color(0xFF6366F1);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => setState(() => _selectedStatusFilter = value),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: isSelected ? activeColor.withValues(alpha: 0.2) : const Color(0xFF1E293B),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: isSelected ? activeColor : const Color(0xFF334155),
+              width: isSelected ? 1.2 : 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dotColor != null) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                count != null ? '$label ($count)' : label,
+                style: GoogleFonts.inter(
+                  color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+                  fontSize: 11,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -210,7 +271,7 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
                 _buildSectionHeader(tr('Sections'), Icons.format_list_numbered_rounded),
                 if (!_isLoading)
                   Text(
-                    '${_sections.length} ${tr("provisions")}',
+                    '${_filteredSections.length} ${tr("provisions")}',
                     style: GoogleFonts.inter(
                       color: const Color(0xFF94A3B8),
                       fontSize: 12,
@@ -220,6 +281,56 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
               ],
             ),
             const SizedBox(height: 10),
+
+            if (!_isLoading && _sections.isNotEmpty) ...[
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  children: [
+                    _buildStatusFilterChip(
+                      label: tr('All'),
+                      value: 'all',
+                      count: _sections.length,
+                    ),
+                    for (final st in legalSectionStatuses) ...[
+                      const SizedBox(width: 6),
+                      _buildStatusFilterChip(
+                        label: tr(st.title),
+                        value: st.statusKey,
+                        dotColor: st.darkColor,
+                        count: _sections
+                            .where((s) => s.status.trim().toLowerCase() == st.statusKey)
+                            .length,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (_selectedStatusFilter != 'all') ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: _getStatusColor(_selectedStatusFilter).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _getStatusColor(_selectedStatusFilter).withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Text(
+                    tr(legalSectionStatusStyleFor(_selectedStatusFilter).explanation),
+                    style: GoogleFonts.inter(
+                      color: const Color(0xFFE2E8F0),
+                      fontSize: 11.5,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+            ],
 
             if (_isLoading)
               const Center(
@@ -241,7 +352,7 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
                   style: GoogleFonts.inter(color: const Color(0xFFFCA5A5), fontSize: 13),
                 ),
               )
-            else if (_sections.isEmpty)
+            else if (_filteredSections.isEmpty)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 16),
@@ -255,7 +366,9 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
                     const Icon(Icons.folder_open_rounded, color: Color(0xFF64748B), size: 36),
                     const SizedBox(height: 10),
                     Text(
-                      tr('No sections found for this Act in database.'),
+                      _sections.isEmpty
+                          ? tr('No sections found for this Act in database.')
+                          : tr('No sections in this Act match the selected status.'),
                       style: GoogleFonts.inter(color: const Color(0xFF94A3B8), fontSize: 13),
                     ),
                   ],
@@ -265,10 +378,10 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
               ListView.separated(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                itemCount: _sections.length,
+                itemCount: _filteredSections.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
-                  final sec = _sections[index];
+                  final sec = _filteredSections[index];
                   final secColor = _getStatusColor(sec.status);
 
                   return Material(
@@ -293,71 +406,91 @@ class _AdminActDetailScreenState extends State<AdminActDetailScreen> {
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: const Color(0xFF334155)),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF6366F1).withValues(alpha: 0.15),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                sec.sectionNumber,
-                                style: GoogleFonts.inter(
-                                  color: const Color(0xFFA5B4FC),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    sec.title,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.outfit(
-                                      color: Colors.white,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF6366F1).withValues(alpha: 0.15),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    sec.sectionNumber,
+                                    style: GoogleFonts.inter(
+                                      color: const Color(0xFFA5B4FC),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
-                                  if (sec.simpleExplanation.isNotEmpty) ...[
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      sec.simpleExplanation,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.inter(
-                                        color: const Color(0xFF94A3B8),
-                                        fontSize: 11.5,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: secColor.withValues(alpha: 0.15),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: secColor.withValues(alpha: 0.35)),
+                                      ),
+                                      child: Text(
+                                        _getStatusLabel(sec.status),
+                                        style: GoogleFonts.inter(
+                                          color: secColor,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
-                                  ],
-                                ],
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(Icons.chevron_right_rounded, color: Color(0xFF64748B), size: 18),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              sec.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.outfit(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: secColor.withValues(alpha: 0.15),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                sec.status.toUpperCase(),
+                            if (sec.simpleExplanation.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                sec.simpleExplanation,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: GoogleFonts.inter(
-                                  color: secColor,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
+                                  color: const Color(0xFF94A3B8),
+                                  fontSize: 11.5,
+                                  height: 1.35,
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 4),
-                            const Icon(Icons.chevron_right_rounded, color: Color(0xFF64748B), size: 18),
+                            ],
+                            if (sec.amendmentInfo.trim().isNotEmpty || (sec.previousVersionRef?.trim().isNotEmpty ?? false)) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                sec.amendmentInfo.trim().isNotEmpty
+                                    ? sec.amendmentInfo.trim()
+                                    : (sec.previousVersionRef ?? '').trim(),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  color: secColor,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

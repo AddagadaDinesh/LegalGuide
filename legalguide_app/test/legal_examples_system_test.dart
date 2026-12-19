@@ -177,7 +177,7 @@ void main() {
       expect(find.text('BNSS Section 144'), findsWidgets);
       expect(find.text('Order for Maintenance of Wives, Children and Parents'), findsOneWidget);
       expect(find.text('LegalGuide Content Version: v1'), findsOneWidget);
-      expect(find.text('Current Law'), findsOneWidget);
+      expect(find.text('Current Sections'), findsOneWidget);
 
       // Quick Answer
       expect(find.text('Quick Answer'), findsOneWidget);

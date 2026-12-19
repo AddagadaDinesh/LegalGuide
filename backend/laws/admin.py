@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.utils import timezone
 from django.utils.html import format_html
 from .models import (
     Category,
@@ -9,6 +10,8 @@ from .models import (
     LegalUpdateRecord,
     DatabaseSyncInfo,
     PublishedLegalUpdate,
+    AwarenessTopic,
+    AwarenessTopicVersion,
 )
 from .updater import approve_update, reject_update, check_official_sources
 
@@ -161,6 +164,34 @@ class LegalSectionAdmin(admin.ModelAdmin):
         )
     status_badge.short_description = "Status"
 
+    def save_model(self, request, obj, form, change):
+        if change and obj.pk:
+            old_sec = LegalSection.objects.filter(pk=obj.pk).first()
+            if old_sec:
+                if (old_sec.legal_text != obj.legal_text or
+                    old_sec.title != obj.title or
+                    old_sec.simple_explanation != obj.simple_explanation or
+                    old_sec.punishment != obj.punishment or
+                    old_sec.status != obj.status):
+                    LegalSectionVersion.objects.create(
+                        section=old_sec,
+                        version=old_sec.version,
+                        legal_text=old_sec.legal_text,
+                        simple_explanation=old_sec.simple_explanation,
+                        punishment=old_sec.punishment,
+                        effective_date=old_sec.effective_date,
+                        amendment_info=old_sec.amendment_info,
+                        status=old_sec.status,
+                        source=old_sec.source,
+                        source_name=old_sec.source_name,
+                        verified_by=request.user.username or "admin",
+                    )
+                    obj.version += 1
+                    sync_info = DatabaseSyncInfo.get_info()
+                    sync_info.server_version += 1
+                    sync_info.save()
+        super().save_model(request, obj, form, change)
+
 
 @admin.register(Law)
 class LawAdmin(admin.ModelAdmin):
@@ -191,3 +222,102 @@ class PublishedLegalUpdateAdmin(admin.ModelAdmin):
     list_filter = ("update_type", "affected_law_short_name")
     readonly_fields = ("published_at",)
     search_fields = ("title", "affected_law_name", "affected_section")
+
+
+@admin.register(AwarenessTopicVersion)
+class AwarenessTopicVersionAdmin(admin.ModelAdmin):
+    list_display = ("topic", "version", "status", "archived_at", "verified_by")
+    list_filter = ("status", "version")
+    search_fields = ("topic__title", "topic__topic_id", "title")
+    readonly_fields = ("archived_at",)
+
+
+@admin.register(AwarenessTopic)
+class AwarenessTopicAdmin(admin.ModelAdmin):
+    list_display = ("title", "topic_id", "status_badge", "verification_badge", "amendment_badge", "version", "display_order", "enabled", "updated_at")
+    list_filter = ("status", "verification_status", "amendment_status", "enabled")
+    search_fields = ("title", "subtitle", "topic_id")
+    readonly_fields = ("created_at", "updated_at", "published_at")
+
+    def status_badge(self, obj):
+        colors = {
+            "pending_review": "#f59e0b",
+            "approved": "#3b82f6",
+            "published": "#10b981",
+            "rejected": "#ef4444",
+        }
+        color = colors.get(obj.status, "#6b7280")
+        return format_html(
+            '<span style="background-color: {}; color: white; padding: 3px 8px; border-radius: 6px; font-weight: bold; font-size: 11px;">{}</span>',
+            color,
+            obj.get_status_display(),
+        )
+    status_badge.short_description = "Status"
+
+    def amendment_badge(self, obj):
+        if obj.amendment_status == "none":
+            return "-"
+        colors = {
+            "pending_review": "#f59e0b",
+            "approved": "#3b82f6",
+            "rejected": "#ef4444",
+        }
+        color = colors.get(obj.amendment_status, "#6b7280")
+        return format_html(
+            '<span style="background-color: {}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10px;">{}</span>',
+            color,
+            obj.get_amendment_status_display(),
+        )
+    amendment_badge.short_description = "Staged Amendment"
+
+    def verification_badge(self, obj):
+        colors = {
+            "verified": "#10b981",
+            "unverified": "#f59e0b",
+            "failed": "#ef4444",
+        }
+        color = colors.get(obj.verification_status, "#6b7280")
+        return format_html(
+            '<span style="background-color: {}; color: white; padding: 2px 7px; border-radius: 4px; font-size: 11px;">{}</span>',
+            color,
+            obj.get_verification_status_display(),
+        )
+    verification_badge.short_description = "Verification"
+
+    def save_model(self, request, obj, form, change):
+        if change and obj.pk:
+            old_topic = AwarenessTopic.objects.filter(pk=obj.pk).first()
+            if old_topic and old_topic.status == "published":
+                # Check if substantive fields changed directly in Django Admin
+                if (old_topic.title != obj.title or
+                    old_topic.subtitle != obj.subtitle or
+                    old_topic.rights_json != obj.rights_json or
+                    old_topic.laws_json != obj.laws_json):
+                    AwarenessTopicVersion.objects.create(
+                        topic=old_topic,
+                        version=old_topic.version,
+                        title=old_topic.title,
+                        subtitle=old_topic.subtitle,
+                        category=old_topic.category,
+                        rights_json=old_topic.rights_json,
+                        laws_json=old_topic.laws_json,
+                        scenarios_json=old_topic.scenarios_json,
+                        sources_json=old_topic.sources_json,
+                        official_source_name=old_topic.official_source_name,
+                        official_source_url=old_topic.official_source_url,
+                        status="historical",
+                        verified_by=request.user.username or "admin",
+                    )
+                    obj.version += 1
+                    sync_info = DatabaseSyncInfo.get_info()
+                    sync_info.server_version += 1
+                    sync_info.save()
+                    if not isinstance(obj.audit_log, list):
+                        obj.audit_log = []
+                    obj.audit_log.append({
+                        "action": "admin_portal_modified",
+                        "by": request.user.username or "admin",
+                        "timestamp": timezone.now().isoformat(),
+                        "new_version": obj.version,
+                    })
+        super().save_model(request, obj, form, change)

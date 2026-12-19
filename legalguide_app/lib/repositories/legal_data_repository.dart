@@ -3,6 +3,8 @@ import '../models/law.dart';
 import '../models/legal_section.dart';
 import '../models/legal_section_version.dart';
 import '../models/legal_matter.dart';
+import '../models/awareness_topic.dart';
+import '../data/legal_awareness_data.dart';
 import '../services/api_service.dart';
 import '../services/cache_service.dart';
 import '../services/sqlite_legal_db.dart';
@@ -10,6 +12,8 @@ import '../services/sqlite_legal_db.dart';
 class LegalDataRepository {
   /// Delta refresh from the network into local SQLite database.
   /// Downloads only changed records (incremental delta).
+  /// If the delta endpoint fails, securely falls back to collection synchronization
+  /// and persists categories, laws, and sections into the local SQLite database.
   static Future<bool> syncAll() async {
     try {
       final lastSyncStr = await SqliteLegalDb.getLastSyncTimestamp();
@@ -17,6 +21,9 @@ class LegalDataRepository {
       final applied = await SqliteLegalDb.applyDeltaSync(delta);
       if (applied) {
         invalidateSectionCache();
+        try {
+          await LegalAwarenessData.refreshFromDb();
+        } catch (_) {}
         if (delta['sync_timestamp'] != null) {
           final serverDt = DateTime.tryParse(delta['sync_timestamp'].toString())?.toLocal();
           if (serverDt != null) {
@@ -26,63 +33,63 @@ class LegalDataRepository {
         return true;
       }
     } catch (_) {
-      // Fallback: try individual collections if delta endpoint fails
-      try {
-        final results = await Future.wait([
-          _syncCategories(),
-          _syncLaws(),
-          _syncSections(),
-          _syncMatters(),
-        ]);
-        final allOk = results.every((ok) => ok);
-        if (allOk) {
-          invalidateSectionCache();
-          await CacheService.setLastSync(DateTime.now());
-        }
-        return allOk;
-      } catch (_) {}
+      // Fall through to atomic collection fallback
     }
+
+    // Fallback: fetch individual collections and persist transactionally into SQLite
+    try {
+      final results = await Future.wait([
+        ApiService.fetchCategories(),
+        ApiService.fetchLaws(),
+        ApiService.fetchSections(),
+        ApiService.fetchMatters(),
+        ApiService.fetchAwarenessTopics(),
+      ]);
+
+      final categories = results[0] as List<Category>;
+      final laws = results[1] as List<Law>;
+      final sections = results[2] as List<LegalSection>;
+      final matters = results[3] as List<LegalMatter>;
+      final awareness = results[4] as List<AwarenessTopic>;
+
+      final catMaps = categories.map((c) => c.toJson()).toList();
+      final lawMaps = laws.map((l) => l.toJson()).toList();
+      final secMaps = sections.map((s) {
+        final json = s.toJson();
+        json['law_name'] = s.lawName;
+        json['law_short_name'] = s.lawShortName;
+        return json;
+      }).toList();
+      final matMaps = matters.map((m) => m.toJson()).toList();
+      final awarenessMaps = awareness.map((a) => a.toJson()).toList();
+
+      final fallbackDelta = <String, dynamic>{
+        'categories': catMaps,
+        'laws': lawMaps,
+        'sections': secMaps,
+        'matters': matMaps,
+        'awareness_topics': awarenessMaps,
+        'sync_timestamp': DateTime.now().toUtc().toIso8601String(),
+      };
+
+      // Persist fallback collections into SQLite via atomic transaction
+      final applied = await SqliteLegalDb.applyDeltaSync(fallbackDelta);
+      if (applied) {
+        // Also update CacheService for SharedPreferences compatibility where required
+        await CacheService.saveCategories(catMaps);
+        await CacheService.saveLaws(lawMaps);
+        await CacheService.saveSections(secMaps);
+        await CacheService.saveMatters(matMaps);
+        await CacheService.setLastSync(DateTime.now());
+        invalidateSectionCache();
+        try {
+          await LegalAwarenessData.refreshFromDb();
+        } catch (_) {}
+        return true;
+      }
+    } catch (_) {}
+
     return false;
-  }
-
-  static Future<bool> _syncCategories() async {
-    try {
-      final categories = await ApiService.fetchCategories();
-      await CacheService.saveCategories(categories.map((c) => c.toJson()).toList());
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> _syncLaws() async {
-    try {
-      final laws = await ApiService.fetchLaws();
-      await CacheService.saveLaws(laws.map((l) => l.toJson()).toList());
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> _syncSections() async {
-    try {
-      final sections = await ApiService.fetchSections();
-      await CacheService.saveSections(sections.map((s) => s.toJson()).toList());
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> _syncMatters() async {
-    try {
-      final matters = await ApiService.fetchMatters();
-      await CacheService.saveMatters(matters.map((m) => m.toJson()).toList());
-      return true;
-    } catch (_) {
-      return false;
-    }
   }
 
   static Future<List<Category>> loadCategories() async {
@@ -107,15 +114,15 @@ class LegalDataRepository {
     return laws;
   }
 
-  static Future<List<LegalSection>> loadSections({int? lawId}) async {
+  static Future<List<LegalSection>> loadSections({int? lawId, String? status}) async {
     List<LegalSection> result = [];
     try {
-      final dbSections = await SqliteLegalDb.getSections(lawId: lawId);
+      final dbSections = await SqliteLegalDb.getSections(lawId: lawId, status: status);
       if (dbSections.isNotEmpty) result = dbSections;
     } catch (_) {}
     if (result.isEmpty) {
       try {
-        final remoteSections = await ApiService.fetchSections(lawId: lawId);
+        final remoteSections = await ApiService.fetchSections(lawId: lawId, status: status);
         if (remoteSections.isNotEmpty) result = remoteSections;
       } catch (_) {}
     }
@@ -124,6 +131,10 @@ class LegalDataRepository {
       var sections = raw.map((json) => LegalSection.fromJson(json)).toList();
       if (lawId != null) {
         sections = sections.where((sec) => sec.lawId == lawId).toList();
+      }
+      if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+        final st = status.trim().toLowerCase();
+        sections = sections.where((sec) => sec.status.toLowerCase() == st).toList();
       }
       result = sections;
     }

@@ -156,6 +156,17 @@ def approve_update(record_id: int, admin_user: str = "admin", notes: str = "") -
     record.verified_at = timezone.now()
     if notes:
         record.admin_notes = f"{record.admin_notes}\n[Approval Notes]: {notes}".strip()
+    if not isinstance(record.audit_log, list):
+        record.audit_log = []
+    record.audit_log.append({
+        "action": "approved",
+        "by": admin_user,
+        "timestamp": timezone.now().isoformat(),
+        "notes": notes,
+        "verification_status": record.verification_status,
+        "source_name": record.source_name,
+        "source_url": record.source_url,
+    })
     record.save()
     return record
 
@@ -349,6 +360,14 @@ def publish_update(record_id: int, admin_user: str = "admin") -> tuple:
     record.published_at = timezone.now()
     record.previous_version = old_version
     record.approved_version = section.version
+    if not isinstance(record.audit_log, list):
+        record.audit_log = []
+    record.audit_log.append({
+        "action": "published",
+        "by": admin_user,
+        "timestamp": timezone.now().isoformat(),
+        "published_version": section.version,
+    })
     record.save()
 
     # 3. Bump global synchronization version to notify clients via delta sync
@@ -422,6 +441,14 @@ def reject_update(record_id: int, admin_user: str = "admin", reason: str = "") -
     record.verified_by = admin_user
     record.verified_at = timezone.now()
     record.admin_notes = f"[Rejected by {admin_user}]: {reason.strip()}"
+    if not isinstance(record.audit_log, list):
+        record.audit_log = []
+    record.audit_log.append({
+        "action": "rejected",
+        "by": admin_user,
+        "timestamp": timezone.now().isoformat(),
+        "reason": reason.strip(),
+    })
     record.save()
     return record
 

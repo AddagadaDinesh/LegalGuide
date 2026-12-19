@@ -1,16 +1,16 @@
 import 'package:flutter/material.dart';
 import '../models/legal_awareness_item.dart';
+import '../screens/awareness_topic_screen.dart';
 import '../screens/emergency_guide_screen.dart';
 import '../screens/railway_rules_screen.dart';
 import '../screens/traffic_rules_screen.dart';
+import '../services/sqlite_legal_db.dart';
 
 /// Registry and repository for practical legal-awareness topics.
 ///
 /// "Legal Awareness" acts as a scalable parent container.
-/// Future everyday legal topics (e.g., Airline & Aviation Laws, Consumer Rights,
-/// Tenant & Rental Rules, Patient Rights, Workplace Rights) are added directly
-/// to this registry and will automatically render inside the "Legal Awareness"
-/// screen without modifying the Home screen layout.
+/// Topics are added directly to this registry and automatically render inside
+/// the "Legal Awareness" screen without modifying the Home screen layout.
 class LegalAwarenessData {
   LegalAwarenessData._();
 
@@ -55,9 +55,64 @@ class LegalAwarenessData {
       enabled: true,
       order: 3,
     ),
+    LegalAwarenessItem(
+      id: 'consumer_rights',
+      title: 'Consumer Rights & Protection',
+      subtitle: 'Defective goods, refund rules, e-commerce fraud & consumer court claims',
+      icon: Icons.shopping_bag_rounded,
+      accentColor: const Color(0xFF0D9488),
+      gradientColors: const [Color(0xFF0F766E), Color(0xFF0D9488)],
+      shadowColor: const Color(0xFF0D9488),
+      screenBuilder: (_) => const ConsumerRightsScreen(),
+      category: 'Legal Awareness',
+      enabled: true,
+      order: 4,
+    ),
+    LegalAwarenessItem(
+      id: 'cyber_safety',
+      title: 'Cyber Safety & Digital Rights',
+      subtitle: 'Online fraud, data privacy, identity theft & reporting to cybercrime.gov.in',
+      icon: Icons.security_rounded,
+      accentColor: const Color(0xFF6366F1),
+      gradientColors: const [Color(0xFF4338CA), Color(0xFF6366F1)],
+      shadowColor: const Color(0xFF6366F1),
+      screenBuilder: (_) => const CyberSafetyScreen(),
+      category: 'Legal Awareness',
+      enabled: true,
+      order: 5,
+    ),
+    LegalAwarenessItem(
+      id: 'womens_rights',
+      title: "Women's Rights & Safety",
+      subtitle: 'Workplace harassment (POSH), domestic violence, zero FIR & maintenance',
+      icon: Icons.health_and_safety_rounded,
+      accentColor: const Color(0xFFE11D48),
+      gradientColors: const [Color(0xFFBE123C), Color(0xFFE11D48)],
+      shadowColor: const Color(0xFFE11D48),
+      screenBuilder: (_) => const WomensRightsScreen(),
+      category: 'Legal Awareness',
+      enabled: true,
+      order: 6,
+    ),
+    LegalAwarenessItem(
+      id: 'employee_rights',
+      title: 'Employee & Workplace Rights',
+      subtitle: 'Wage rules, maternity leave, wrongful termination & PF gratuity claims',
+      icon: Icons.badge_rounded,
+      accentColor: const Color(0xFF2563EB),
+      gradientColors: const [Color(0xFF1D4ED8), Color(0xFF2563EB)],
+      shadowColor: const Color(0xFF2563EB),
+      screenBuilder: (_) => const EmployeeRightsScreen(),
+      category: 'Legal Awareness',
+      enabled: true,
+      order: 7,
+    ),
   ];
 
   static List<LegalAwarenessItem> _items = List.from(_initialItems);
+
+  /// Notifier triggered when dynamic awareness topics are refreshed from database
+  static final ValueNotifier<int> awarenessVersion = ValueNotifier<int>(0);
 
   /// All registered items
   static List<LegalAwarenessItem> get items => List.unmodifiable(_items);
@@ -67,6 +122,66 @@ class LegalAwarenessData {
     final list = _items.where((item) => item.enabled).toList();
     list.sort((a, b) => a.order.compareTo(b.order));
     return list;
+  }
+
+  /// Loads all active awareness items, merging baseline static items with dynamic published items from SQLite
+  static Future<List<LegalAwarenessItem>> loadActiveItems() async {
+    final Map<String, LegalAwarenessItem> map = {
+      for (final item in _items) item.id: item
+    };
+    for (final item in _initialItems) {
+      map.putIfAbsent(item.id, () => item);
+    }
+
+    try {
+      final dbTopics = await SqliteLegalDb.getAwarenessTopics();
+      for (final topic in dbTopics) {
+        final existing = map[topic.id];
+        if (existing != null) {
+          // Dynamic update of existing topic
+          map[topic.id] = LegalAwarenessItem(
+            id: topic.id,
+            title: topic.title.isNotEmpty ? topic.title : existing.title,
+            subtitle: topic.subtitle.isNotEmpty ? topic.subtitle : existing.subtitle,
+            badge: existing.badge,
+            icon: topic.icon,
+            accentColor: topic.accentColor,
+            gradientColors: topic.gradientColors,
+            shadowColor: topic.accentColor,
+            screenBuilder: (_) => AwarenessTopicScreen(topic: topic),
+            category: 'Legal Awareness',
+            enabled: existing.enabled,
+            order: existing.order,
+          );
+        } else {
+          // Newly introduced dynamic topic synced over the air!
+          map[topic.id] = LegalAwarenessItem(
+            id: topic.id,
+            title: topic.title,
+            subtitle: topic.subtitle,
+            icon: topic.icon,
+            accentColor: topic.accentColor,
+            gradientColors: topic.gradientColors,
+            shadowColor: topic.accentColor,
+            screenBuilder: (_) => AwarenessTopicScreen(topic: topic),
+            category: 'Legal Awareness',
+            enabled: true,
+            order: 20 + map.length,
+          );
+        }
+      }
+    } catch (_) {}
+
+    final allList = map.values.toList();
+    allList.sort((a, b) => a.order.compareTo(b.order));
+    _items = allList;
+    return activeItems;
+  }
+
+  /// Refreshes legal awareness content after synchronization
+  static Future<void> refreshFromDb() async {
+    await loadActiveItems();
+    awarenessVersion.value++;
   }
 
   /// Dynamically register or update an awareness item
@@ -104,6 +219,7 @@ class LegalAwarenessData {
   /// Reset to initial defaults (useful for testing)
   static void resetToDefaults() {
     _items = List.from(_initialItems);
+    awarenessVersion.value = 0;
   }
 
   /// Find an awareness topic by its unique ID.

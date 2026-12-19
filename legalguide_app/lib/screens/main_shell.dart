@@ -814,18 +814,20 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     label: tr('Saved'),
                     selected: _currentIndex == 2,
                     onTap: () => _openTab(2),
-                    badge: Badge(
-                      label: Text('$_savedCount'),
-                      isLabelVisible: _savedCount > 0,
-                      backgroundColor: AppColors.danger,
-                      child: Icon(
-                        Icons.bookmark_rounded,
-                        color: _currentIndex == 2
-                            ? AppColors.accent
-                            : AppColors.textMuted,
-                        size: 22,
-                      ),
-                    ),
+                    badge: _savedCount > 0
+                        ? Badge(
+                            label: Text('$_savedCount'),
+                            isLabelVisible: true,
+                            backgroundColor: AppColors.danger,
+                            child: Icon(
+                              Icons.bookmark_rounded,
+                              color: _currentIndex == 2
+                                  ? AppColors.accent
+                                  : AppColors.textMuted,
+                              size: 22,
+                            ),
+                          )
+                        : null,
                   ),
                   _navItem(
                     icon: Icons.more_horiz_rounded,

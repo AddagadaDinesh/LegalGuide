@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../localization/app_strings.dart';
 import '../models/legal_section.dart';
 import '../services/sqlite_legal_db.dart';
+import '../theme/app_theme.dart';
 
 class AdminSectionDetailScreen extends StatefulWidget {
   final LegalSection section;
@@ -29,18 +30,7 @@ class _AdminSectionDetailScreenState extends State<AdminSectionDetailScreen> {
   }
 
   Color _getStatusColor(String status) {
-    switch (status.toLowerCase()) {
-      case 'current':
-        return const Color(0xFF22C55E);
-      case 'amended':
-        return const Color(0xFF3B82F6);
-      case 'historical':
-        return const Color(0xFF94A3B8);
-      case 'repealed':
-        return const Color(0xFFF59E0B);
-      default:
-        return const Color(0xFF818CF8);
-    }
+    return legalSectionStatusStyleFor(status).darkColor;
   }
 
   Future<void> _toggleVisualEnabled(bool value) async {
@@ -480,12 +470,12 @@ class _AdminSectionDetailScreenState extends State<AdminSectionDetailScreen> {
             ),
             child: Center(
               child: Text(
-                section.status.toUpperCase(),
+                section.statusDisplayLabel,
                 style: GoogleFonts.inter(
                   color: statusColor,
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: FontWeight.bold,
-                  letterSpacing: 0.8,
+                  letterSpacing: 0.4,
                 ),
               ),
             ),
@@ -531,6 +521,72 @@ class _AdminSectionDetailScreenState extends State<AdminSectionDetailScreen> {
             ),
             const SizedBox(height: 16),
 
+            // Status & Amendment / Repeal Details Card
+            _buildSectionHeader(tr('Legal Status & Amendment History'), Icons.rule_rounded),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: statusColor.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: statusColor.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(legalSectionStatusStyleFor(section.status).icon, color: statusColor, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          section.statusDisplayLabel,
+                          style: GoogleFonts.outfit(
+                            color: statusColor,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    section.statusExplanation,
+                    style: GoogleFonts.inter(
+                      color: const Color(0xFFE2E8F0),
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                  if (section.amendmentInfo.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '${tr("Amendment / Repeal Details")}: ${section.amendmentInfo.trim()}',
+                      style: GoogleFonts.inter(
+                        color: const Color(0xFFCBD5E1),
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                  if (section.previousVersionRef != null && section.previousVersionRef!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      '${tr("Related / Successor Provision")}: ${section.previousVersionRef!.trim()}',
+                      style: GoogleFonts.inter(
+                        color: statusColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+
             // Identity & Version Card
             _buildSectionHeader(tr('Provision Identity & Versioning'), Icons.fingerprint_rounded),
             const SizedBox(height: 8),
@@ -538,6 +594,7 @@ class _AdminSectionDetailScreenState extends State<AdminSectionDetailScreen> {
               _infoRow(tr('Canonical Key'), section.provisionKey.isNotEmpty ? section.provisionKey : 'N/A'),
               _infoRow(tr('Section Number'), section.sectionNumber),
               _infoRow(tr('Title'), section.title),
+              _infoRow(tr('Legal Status'), '${section.statusDisplayLabel} (${section.status})'),
               _infoRow(tr('Content Version'), 'v${section.version}'),
               if (section.previousVersionRef != null && section.previousVersionRef!.isNotEmpty)
                 _infoRow(tr('Previous Version'), section.previousVersionRef!),

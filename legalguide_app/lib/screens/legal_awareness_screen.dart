@@ -3,7 +3,10 @@ import 'package:google_fonts/google_fonts.dart';
 import '../data/legal_awareness_data.dart';
 import '../localization/app_strings.dart';
 import '../models/legal_awareness_item.dart';
+import '../repositories/legal_data_repository.dart';
+import '../services/admin_analytics_service.dart';
 import '../services/analytics_service.dart';
+import '../services/auth_service.dart';
 import '../services/locale_service.dart';
 import '../theme/app_theme.dart';
 
@@ -11,6 +14,7 @@ import '../theme/app_theme.dart';
 ///
 /// Dynamically renders all enabled LegalAwarenessItem entries registered in
 /// [LegalAwarenessData.activeItems] in an ordered, responsive, classic card layout.
+/// Dynamically updates from central SQLite database synced over the air.
 class LegalAwarenessScreen extends StatefulWidget {
   const LegalAwarenessScreen({super.key});
 
@@ -23,6 +27,20 @@ class _LegalAwarenessScreenState extends State<LegalAwarenessScreen> {
   void initState() {
     super.initState();
     AnalyticsService.trackFeature('legal_awareness');
+    LegalAwarenessData.loadActiveItems().then((_) {
+      if (mounted) setState(() {});
+    });
+    LegalAwarenessData.awarenessVersion.addListener(_onVersionChanged);
+  }
+
+  void _onVersionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    LegalAwarenessData.awarenessVersion.removeListener(_onVersionChanged);
+    super.dispose();
   }
 
   @override
@@ -52,49 +70,71 @@ class _LegalAwarenessScreenState extends State<LegalAwarenessScreen> {
               ),
             ),
             centerTitle: false,
+            actions: [
+              if (AuthService.isAdmin)
+                IconButton(
+                  icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.accent),
+                  tooltip: tr('Propose Awareness Topic'),
+                  onPressed: () => _showProposeTopicDialog(context),
+                ),
+            ],
           ),
           body: SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-              children: [
-                // Top Header Description
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 20, left: 2, right: 2),
-                  child: Text(
-                    tr('Explore important rights, rules and legal protections for everyday situations.'),
-                    style: GoogleFonts.inter(
-                      color: AppColors.textSecondary,
-                      fontSize: 14,
-                      height: 1.45,
-                    ),
-                  ),
-                ),
-
-                // Dynamic Categories List
-                if (items.isEmpty)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 48),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.info_outline_rounded, size: 44, color: AppColors.textMuted),
-                          const SizedBox(height: 12),
-                          Text(
-                            tr('No legal awareness categories available.'),
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.inter(color: AppColors.textSecondary, fontSize: 14),
-                          ),
-                        ],
+            child: RefreshIndicator(
+              color: AppColors.accent,
+              backgroundColor: AppColors.surface,
+              onRefresh: () async {
+                try {
+                  await LegalDataRepository.syncAll();
+                  await LegalAwarenessData.refreshFromDb();
+                } catch (e) {
+                  debugPrint('[LegalAwarenessScreen] Refresh error: $e');
+                }
+                if (mounted) setState(() {});
+              },
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+                children: [
+                  // Top Header Description
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 20, left: 2, right: 2),
+                    child: Text(
+                      tr('Explore important rights, rules and legal protections for everyday situations.'),
+                      style: GoogleFonts.inter(
+                        color: AppColors.textSecondary,
+                        fontSize: 14,
+                        height: 1.45,
                       ),
                     ),
-                  )
-                else
-                  for (final item in items) ...[
-                    _buildCategoryCard(item),
-                    const SizedBox(height: 14),
-                  ],
-              ],
+                  ),
+
+                  // Dynamic Categories List
+                  if (items.isEmpty)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 48),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.info_outline_rounded, size: 44, color: AppColors.textMuted),
+                            const SizedBox(height: 12),
+                            Text(
+                              tr('No legal awareness categories available.'),
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.inter(color: AppColors.textSecondary, fontSize: 14),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    for (final item in items) ...[
+                      _buildCategoryCard(item),
+                      const SizedBox(height: 14),
+                    ],
+                ],
+              ),
             ),
           ),
         );
@@ -233,6 +273,234 @@ class _LegalAwarenessScreenState extends State<LegalAwarenessScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _showProposeTopicDialog(BuildContext context) async {
+    final titleController = TextEditingController();
+    final subtitleController = TextEditingController();
+    final sourceNameController = TextEditingController();
+    final sourceUrlController = TextEditingController();
+    final helplineController = TextEditingController();
+    final helplineLabelController = TextEditingController();
+    final rightsController = TextEditingController();
+    final lawsController = TextEditingController();
+    bool isSubmitting = false;
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              backgroundColor: const Color(0xFF1E293B),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF6366F1).withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.add_task_rounded, color: Color(0xFF818CF8), size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      tr('Propose Awareness Topic'),
+                      style: GoogleFonts.outfit(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF334155)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.info_outline_rounded, color: Color(0xFFF59E0B), size: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                tr('Proposed topics enter the Admin Review pipeline as Pending. Once verified and approved, publishing makes them available to all citizens.'),
+                                style: GoogleFonts.inter(color: const Color(0xFFCBD5E1), fontSize: 11.5, height: 1.35),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _buildDialogField(label: tr('Topic Title *'), controller: titleController, hint: 'e.g. Airport & Airline Passenger Rights'),
+                      const SizedBox(height: 10),
+                      _buildDialogField(label: tr('Subtitle / Overview *'), controller: subtitleController, hint: 'e.g. Flight delays, cancellations, luggage loss & passenger rights'),
+                      const SizedBox(height: 10),
+                      _buildDialogField(label: tr('Official Source Name *'), controller: sourceNameController, hint: 'e.g. DGCA Passenger Charter / Ministry of Civil Aviation'),
+                      const SizedBox(height: 10),
+                      _buildDialogField(label: tr('Official Source URL *'), controller: sourceUrlController, hint: 'https://www.dgca.gov.in/...'),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _buildDialogField(label: tr('Helpline Number'), controller: helplineController, hint: '1915'),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildDialogField(label: tr('Helpline Label'), controller: helplineLabelController, hint: 'AirSewa Portal'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      _buildDialogField(label: tr('Key Rights (one per line)'), controller: rightsController, hint: 'Right to full refund if flight cancelled\nRight to free meals during delay', maxLines: 3),
+                      const SizedBox(height: 10),
+                      _buildDialogField(label: tr('Governing Laws / Acts'), controller: lawsController, hint: 'Aircraft Act, 1934\nDGCA CAR Section 3 Series M', maxLines: 2),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSubmitting ? null : () => Navigator.pop(dialogContext),
+                  child: Text(tr('Cancel'), style: GoogleFonts.inter(color: const Color(0xFF94A3B8))),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6366F1),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: isSubmitting
+                      ? null
+                      : () async {
+                          final title = titleController.text.trim();
+                          final subtitle = subtitleController.text.trim();
+                          final sourceName = sourceNameController.text.trim();
+                          final sourceUrl = sourceUrlController.text.trim();
+                          if (title.isEmpty || subtitle.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(tr('Please enter both Title and Subtitle.')),
+                                backgroundColor: const Color(0xFFEF4444),
+                              ),
+                            );
+                            return;
+                          }
+
+                          setDialogState(() => isSubmitting = true);
+
+                          final topicId = title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+                          final rightsList = rightsController.text
+                              .split('\n')
+                              .map((line) => line.trim())
+                              .where((line) => line.isNotEmpty)
+                              .map((line) => {'title': line, 'description': line})
+                              .toList();
+                          final lawsList = lawsController.text
+                              .split('\n')
+                              .map((line) => line.trim())
+                              .where((line) => line.isNotEmpty)
+                              .map((line) => {'act_name': line, 'section': '', 'description': line})
+                              .toList();
+
+                          final result = await AdminAnalyticsService.createAwarenessTopic({
+                            'topic_id': topicId,
+                            'title': title,
+                            'subtitle': subtitle,
+                            'official_source_name': sourceName.isNotEmpty ? sourceName : 'Official Portal',
+                            'official_source_url': sourceUrl.isNotEmpty ? sourceUrl : 'https://www.india.gov.in',
+                            'helpline_number': helplineController.text.trim(),
+                            'helpline_label': helplineLabelController.text.trim(),
+                            'rights_json': rightsList,
+                            'laws_json': lawsList,
+                          });
+
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+
+                          if (!context.mounted) return;
+                          if (result['success'] == true) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  tr('Topic proposal submitted for review. It will become visible after admin approval and publishing.'),
+                                ),
+                                backgroundColor: const Color(0xFF10B981),
+                                duration: const Duration(seconds: 4),
+                              ),
+                            );
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(result['error'] ?? tr('Failed to submit topic proposal.')),
+                                backgroundColor: const Color(0xFFEF4444),
+                              ),
+                            );
+                          }
+                        },
+                  child: isSubmitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : Text(tr('Submit Proposal'), style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildDialogField({
+    required String label,
+    required TextEditingController controller,
+    required String hint,
+    int maxLines = 1,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(color: const Color(0xFF94A3B8), fontSize: 11, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        TextField(
+          controller: controller,
+          maxLines: maxLines,
+          style: GoogleFonts.inter(color: Colors.white, fontSize: 13),
+          decoration: InputDecoration(
+            hintText: hint,
+            hintStyle: GoogleFonts.inter(color: const Color(0xFF475569), fontSize: 12),
+            filled: true,
+            fillColor: const Color(0xFF0F172A),
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF334155))),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF334155))),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF6366F1))),
+          ),
+        ),
+      ],
     );
   }
 }

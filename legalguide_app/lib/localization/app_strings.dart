@@ -62,6 +62,32 @@ const _te = <String, String>{
       'పోలీస్ తనిఖీలు, ట్రాఫిక్ చలాన్లు, సైబర్ మోసాలు & మహిళల భద్రతా హక్కులు',
   'MV Act fines, e-challan disputes & citizen driver protections':
       'మోటారు వాహనాల చట్టం జరిమానాలు, ఇ-చలాన్ వివాదాలు & డ్రైవర్ల రక్షణలు',
+  'Consumer Rights & Protection': 'వినియోగదారుల హక్కులు & రక్షణ',
+  'Defective goods, refund rules, e-commerce fraud & consumer court claims':
+      'లోపభూయిష్ట వస్తువులు, రీఫండ్ నిబంధనలు, ఇ-కామర్స్ మోసం & వినియోగదారుల కోర్టు క్లెయిమ్‌లు',
+  'Cyber Safety & Digital Rights': 'సైబర్ భద్రత & డిజిటల్ హక్కులు',
+  'Online fraud, data privacy, identity theft & reporting to cybercrime.gov.in':
+      'ఆన్‌లైన్ మోసం, డేటా గోప్యత, గుర్తింపు దొంగతనం & cybercrime.gov.in ఫిర్యాదులు',
+  "Women's Rights & Safety": 'మహిళల హక్కులు & భద్రత',
+  'Workplace harassment (POSH), domestic violence, zero FIR & maintenance':
+      'కార్యాలయ వేధింపులు (POSH), గృహ హింస, జీరో FIR & భరణం హక్కులు',
+  'Employee & Workplace Rights': 'ఉద్యోగుల & కార్యాలయ హక్కులు',
+  'Wage rules, maternity leave, wrongful termination & PF gratuity claims':
+      'వేతన నిబంధనలు, ప్రసూతి సెలవులు, అక్రమ తొలగింపు & PF గ్రాట్యుటీ క్లెయిమ్‌లు',
+  'Key Rights': 'ముఖ్య హక్కులు',
+  'Bare Acts & Laws': 'చట్టబద్ధమైన సెక్షన్లు & చట్టాలు',
+  'Real Scenarios': 'నిజ జీవిత ఉదాహరణలు',
+  'Helplines & Portals': 'హెల్ప్‌లైన్లు & పోర్టల్‌లు',
+  'Search rights, rules, sections, helplines...': 'హక్కులు, నిబంధనలు, సెక్షన్లు, హెల్ప్‌లైన్లను శోధించండి...',
+  'No matching rights found': 'సరిపోలే హక్కులు కనుగొనబడలేదు',
+  'No matching scenarios found': 'సరిపోలే దృశ్యాలు కనుగొనబడలేదు',
+  'Key Protections:': 'కీలక రక్షణలు:',
+  'Legal Relief / Penalty:': 'చట్టపరమైన ఉపశమనం / జరిమానా:',
+  'Read Bare Act in LegalGuide': 'లీగల్‌గైడ్‌లో చట్టం చదవండి',
+  'Real Situation:': 'వాస్తవ పరిస్థితి:',
+  'Step-by-Step Practical Action:': 'దశలవారీ ఆచరణాత్మక చర్య:',
+  'Verified Official Portals & Authorities:': 'ధృవీకరించబడిన అధికారిక పోర్టల్‌లు & అధికారులు:',
+  'Visit Official Portal': 'అధికారిక పోర్టల్‌ను సందర్శించండి',
   'No legal awareness categories available.':
       'ఎటువంటి చట్టపరమైన అవగాహన వర్గాలు అందుబాటులో లేవు.',
   'Search Laws': 'చట్టాలు శోధించండి',
@@ -521,6 +547,19 @@ const _te = <String, String>{
   'Repealed Provision': 'రద్దు చేయబడిన నిబంధన',
   'Amended Provision': 'సవరించిన నిబంధన',
   'Current Law': 'ప్రస్తుత చట్టం',
+  'Current Sections': 'ప్రస్తుత సెక్షన్లు',
+  'Legal provisions that are currently in force.': 'ప్రస్తుతం అమలులో ఉన్న చట్టపరమైన నిబంధనలు.',
+  'Changed Law Sections': 'మార్పు చేసిన చట్ట సెక్షన్లు',
+  'Legal provisions whose wording or rules have been changed. They may still be in force.':
+      'పదాలు లేదా నియమాలు మార్చబడిన చట్టపరమైన నిబంధనలు. ఇవి ఇప్పటికీ అమలులో ఉండవచ్చు.',
+  'Previous Law Sections': 'గత చట్ట సెక్షన్లు',
+  'Earlier legal provisions retained for historical reference or cases relating to the past.':
+      'చారిత్రక సూచన లేదా గత కేసుల కోసం ఉంచబడిన మునుపటి చట్టపరమైన నిబంధనలు.',
+  'No Longer in Force': 'ఇకపై అమలులో లేనివి',
+  'Legal provisions that are no longer legally operative.': 'చట్టపరంగా ఇకపై అమలులో లేని నిబంధనలు.',
+  'Browse by Legal Status': 'చట్టపరమైన స్థితి ద్వారా చూడండి',
+  'Select a legal status group to browse its Acts and sections separately.':
+      'చట్టాలు మరియు సెక్షన్లను విడివిడిగా చూడటానికి ఒక చట్టపరమైన స్థితి సమూహాన్ని ఎంచుకోండి.',
 
   // Helpline contacts
   'NALSA Free Legal Aid Helpline': 'NALSA ఉచిత న్యాయ సహాయ హెల్ప్‌లైన్',
@@ -731,6 +770,32 @@ const _hi = <String, String>{
       'पुलिस रोक, ट्रैफिक चालान, साइबर धोखाधड़ी और महिला सुरक्षा अधिकार',
   'MV Act fines, e-challan disputes & citizen driver protections':
       'एमवी एक्ट जुर्माना, ई-चालान विवाद और नागरिक चालक सुरक्षा',
+  'Consumer Rights & Protection': 'उपभोक्ता अधिकार और संरक्षण',
+  'Defective goods, refund rules, e-commerce fraud & consumer court claims':
+      'दोषपूर्ण सामान, रिफंड नियम, ई-कॉमर्स धोखाधड़ी और उपभोक्ता अदालत दावे',
+  'Cyber Safety & Digital Rights': 'साइबर सुरक्षा और डिजिटल अधिकार',
+  'Online fraud, data privacy, identity theft & reporting to cybercrime.gov.in':
+      'ऑनलाइन धोखाधड़ी, डेटा गोपनीयता, पहचान चोरी और cybercrime.gov.in रिपोर्टिंग',
+  "Women's Rights & Safety": 'महिला अधिकार और सुरक्षा',
+  'Workplace harassment (POSH), domestic violence, zero FIR & maintenance':
+      'कार्यस्थल उत्पीड़न (POSH), घरेलू हिंसा, ज़ीरो एफआईआर और भरण-पोषण अधिकार',
+  'Employee & Workplace Rights': 'कर्मचारी एवं कार्यस्थल अधिकार',
+  'Wage rules, maternity leave, wrongful termination & PF gratuity claims':
+      'वेतन नियम, मातृत्व अवकाश, अनुचित बर्खास्तगी और पीएफ ग्रेच्युटी दावे',
+  'Key Rights': 'प्रमुख अधिकार',
+  'Bare Acts & Laws': 'मूल अधिनियम और धाराएं',
+  'Real Scenarios': 'वास्तविक उदाहरण',
+  'Helplines & Portals': 'हेल्पलाइन और पोर्टल',
+  'Search rights, rules, sections, helplines...': 'अधिकार, नियम, धाराएं, हेल्पलाइन खोजें...',
+  'No matching rights found': 'कोई मेल खाते अधिकार नहीं मिले',
+  'No matching scenarios found': 'कोई मेल खाते उदाहरण नहीं मिले',
+  'Key Protections:': 'मुख्य सुरक्षा:',
+  'Legal Relief / Penalty:': 'कानूनी राहत / जुर्माना:',
+  'Read Bare Act in LegalGuide': 'लीगलगाइड में मूल धारा पढ़ें',
+  'Real Situation:': 'वास्तविक स्थिति:',
+  'Step-by-Step Practical Action:': 'कदम-दर-कदम व्यावहारिक कार्रवाई:',
+  'Verified Official Portals & Authorities:': 'सत्यापित आधिकारिक पोर्टल और प्राधिकरण:',
+  'Visit Official Portal': 'आधिकारिक पोर्टल पर जाएं',
   'No legal awareness categories available.':
       'कोई कानूनी जागरूकता श्रेणी उपलब्ध नहीं है।',
   'Search Laws': 'कानून खोजें',
@@ -1189,6 +1254,19 @@ const _hi = <String, String>{
   'Repealed Provision': 'निरस्त प्रावधान',
   'Amended Provision': 'संशोधित प्रावधान',
   'Current Law': 'वर्तमान कानून',
+  'Current Sections': 'वर्तमान धाराएं',
+  'Legal provisions that are currently in force.': 'कानूनी प्रावधान जो वर्तमान में लागू हैं।',
+  'Changed Law Sections': 'परिवर्तित कानून धाराएं',
+  'Legal provisions whose wording or rules have been changed. They may still be in force.':
+      'कानूनी प्रावधान जिनके शब्द या नियम बदले गए हैं। वे अभी भी लागू हो सकते हैं।',
+  'Previous Law Sections': 'पिछले कानून की धाराएं',
+  'Earlier legal provisions retained for historical reference or cases relating to the past.':
+      'ऐतिहासिक संदर्भ या अतीत से संबंधित मामलों के लिए रखे गए पूर्व कानूनी प्रावधान।',
+  'No Longer in Force': 'अब लागू नहीं',
+  'Legal provisions that are no longer legally operative.': 'कानूनी प्रावधान जो अब कानूनी रूप से प्रभावी नहीं हैं।',
+  'Browse by Legal Status': 'कानूनी स्थिति के अनुसार देखें',
+  'Select a legal status group to browse its Acts and sections separately.':
+      'अधिनियमों और धाराओं को अलग-अलग देखने के लिए एक कानूनी स्थिति समूह चुनें।',
 
   // Helpline contacts
   'NALSA Free Legal Aid Helpline': 'नालसा निःशुल्क कानूनी सहायता हेल्पलाइन',

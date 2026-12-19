@@ -3,9 +3,12 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../localization/app_strings.dart';
 import '../models/law.dart';
+import '../models/legal_section.dart';
 import '../services/admin_analytics_service.dart';
 import '../services/auth_service.dart';
+import '../theme/app_theme.dart';
 import 'admin_act_detail_screen.dart';
+import 'admin_section_detail_screen.dart';
 import 'login_screen.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
@@ -40,6 +43,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   String _selectedActStatusFilter = 'ALL';
   String _selectedActDomainFilter = 'ALL';
   final TextEditingController _actSearchController = TextEditingController();
+
+  String? _selectedSectionStatusFilter;
+  List<LegalSection> _statusSections = [];
+  bool _loadingStatusSections = false;
+  String _statusSectionSearch = '';
+  final TextEditingController _statusSectionSearchController = TextEditingController();
 
 
   Future<void> _confirmAndDeleteUser(AdminUserData u) async {
@@ -217,7 +226,37 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     _tabController.dispose();
     _searchController.dispose();
     _actSearchController.dispose();
+    _statusSectionSearchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _selectSectionStatus(String statusKey) async {
+    final normalized = statusKey.trim().toLowerCase();
+    if (_selectedSectionStatusFilter == normalized) {
+      setState(() {
+        _selectedSectionStatusFilter = null;
+        _statusSections = [];
+        _statusSectionSearch = '';
+        _statusSectionSearchController.clear();
+      });
+      return;
+    }
+
+    setState(() {
+      _selectedSectionStatusFilter = normalized;
+      _loadingStatusSections = true;
+      _statusSectionSearch = '';
+      _statusSectionSearchController.clear();
+    });
+
+    final loaded = await AdminAnalyticsService.fetchAdminSections(status: normalized);
+    if (!mounted || _selectedSectionStatusFilter != normalized) return;
+    setState(() {
+      _statusSections = loaded
+          .where((s) => s.status.trim().toLowerCase() == normalized)
+          .toList();
+      _loadingStatusSections = false;
+    });
   }
 
   Future<void> _loadData({bool showRefreshing = false}) async {
@@ -690,6 +729,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             _buildAdminDbSectionHeader(tr('Section Status Breakdown'), Icons.rule_rounded),
             const SizedBox(height: 10),
             _buildStatusBreakdownCards(syncData),
+            if (_selectedSectionStatusFilter != null) ...[
+              const SizedBox(height: 14),
+              _buildSelectedStatusSectionsPanel(),
+            ],
             const SizedBox(height: 16),
 
             // Acts & Laws
@@ -733,63 +776,338 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   Widget _buildStatusBreakdownCards(Map<String, dynamic> syncData) {
-    final current = syncData['current_sections'] ?? (syncData['total_sections'] ?? 0);
-    final amended = syncData['amended_sections'] ?? 0;
-    final historical = syncData['historical_sections'] ?? 0;
-    final repealed = syncData['repealed_sections'] ?? 0;
+    final counts = <String, dynamic>{
+      'current': syncData['current_sections'] ?? (syncData['total_sections'] ?? 0),
+      'amended': syncData['amended_sections'] ?? 0,
+      'historical': syncData['historical_sections'] ?? 0,
+      'repealed': syncData['repealed_sections'] ?? 0,
+    };
 
-    return GridView.count(
-      crossAxisCount: 2,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      crossAxisSpacing: 10,
-      mainAxisSpacing: 10,
-      childAspectRatio: 2.3,
+    return Column(
       children: [
-        _dbStatusCard(tr('Current'), '$current', Icons.check_circle_rounded, const Color(0xFF22C55E)),
-        _dbStatusCard(tr('Amended'), '$amended', Icons.edit_note_rounded, const Color(0xFF3B82F6)),
-        _dbStatusCard(tr('Historical'), '$historical', Icons.history_rounded, const Color(0xFF94A3B8)),
-        _dbStatusCard(tr('Repealed'), '$repealed', Icons.remove_circle_rounded, const Color(0xFFF59E0B)),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: _dbStatusCard(legalSectionStatuses[0], '${counts['current']}')),
+              const SizedBox(width: 10),
+              Expanded(child: _dbStatusCard(legalSectionStatuses[1], '${counts['amended']}')),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: _dbStatusCard(legalSectionStatuses[2], '${counts['historical']}')),
+              const SizedBox(width: 10),
+              Expanded(child: _dbStatusCard(legalSectionStatuses[3], '${counts['repealed']}')),
+            ],
+          ),
+        ),
       ],
     );
   }
 
-  Widget _dbStatusCard(String label, String count, IconData icon, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: color, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  label,
-                  style: GoogleFonts.inter(
-                    color: color,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 11,
-                  ),
-                ),
-                Text(
-                  count,
-                  style: GoogleFonts.inter(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 16,
-                  ),
-                ),
-              ],
+  Widget _dbStatusCard(LegalStatusStyle st, String count) {
+    final isSelected = _selectedSectionStatusFilter == st.statusKey;
+    final color = st.darkColor;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _selectSectionStatus(st.statusKey),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? color.withValues(alpha: 0.2)
+                : color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isSelected ? color : color.withValues(alpha: 0.35),
+              width: isSelected ? 1.5 : 1.0,
             ),
           ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(st.icon, color: color, size: 19),
+                  const Spacer(),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      count,
+                      style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                tr(st.title),
+                style: GoogleFonts.outfit(
+                  color: color,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                tr(st.explanation),
+                style: GoogleFonts.inter(
+                  color: const Color(0xFFCBD5E1),
+                  fontSize: 10.5,
+                  height: 1.35,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSelectedStatusSectionsPanel() {
+    final statusKey = _selectedSectionStatusFilter ?? 'current';
+    final st = legalSectionStatusStyleFor(statusKey);
+    final color = st.darkColor;
+    final q = _statusSectionSearch.trim().toLowerCase();
+    final filtered = _statusSections.where((sec) {
+      if (sec.status.trim().toLowerCase() != statusKey) return false;
+      if (q.isEmpty) return true;
+      return sec.sectionNumber.toLowerCase().contains(q) ||
+          sec.displayTitle.toLowerCase().contains(q) ||
+          sec.lawName.toLowerCase().contains(q) ||
+          sec.displaySimpleExplanation.toLowerCase().contains(q) ||
+          sec.amendmentInfo.toLowerCase().contains(q) ||
+          (sec.previousVersionRef?.toLowerCase().contains(q) ?? false);
+    }).toList();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(st.icon, color: color, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${tr(st.title)} (${filtered.length})',
+                      style: GoogleFonts.outfit(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      tr(st.explanation),
+                      style: GoogleFonts.inter(
+                        color: const Color(0xFF94A3B8),
+                        fontSize: 11.5,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close_rounded, color: Color(0xFF94A3B8), size: 18),
+                tooltip: tr('Close'),
+                onPressed: () {
+                  setState(() {
+                    _selectedSectionStatusFilter = null;
+                    _statusSections = [];
+                    _statusSectionSearch = '';
+                    _statusSectionSearchController.clear();
+                  });
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            height: 40,
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F172A),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF334155)),
+            ),
+            child: TextField(
+              controller: _statusSectionSearchController,
+              style: GoogleFonts.inter(color: Colors.white, fontSize: 12.5),
+              cursorColor: color,
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: tr('Search sections in this status...'),
+                hintStyle: GoogleFonts.inter(color: const Color(0xFF64748B), fontSize: 12),
+                prefixIcon: Icon(Icons.search_rounded, color: color, size: 17),
+                suffixIcon: _statusSectionSearch.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded, color: Color(0xFF94A3B8), size: 15),
+                        onPressed: () {
+                          setState(() {
+                            _statusSectionSearchController.clear();
+                            _statusSectionSearch = '';
+                          });
+                        },
+                      )
+                    : null,
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              onChanged: (val) => setState(() => _statusSectionSearch = val),
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (_loadingStatusSections)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: CircularProgressIndicator(strokeWidth: 2, color: color),
+              ),
+            )
+          else if (filtered.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  tr('No sections match this filter.'),
+                  style: GoogleFonts.inter(color: const Color(0xFF94A3B8), fontSize: 12.5),
+                ),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: filtered.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final sec = filtered[index];
+                final amend = sec.amendmentInfo.trim();
+                final prev = (sec.previousVersionRef ?? '').trim();
+                return Material(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(10),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminSectionDetailScreen(
+                            section: sec,
+                            actName: sec.lawName,
+                          ),
+                        ),
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFF334155)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  sec.lawName,
+                                  style: GoogleFonts.inter(
+                                    color: const Color(0xFF94A3B8),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: color.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  sec.statusDisplayLabel,
+                                  style: GoogleFonts.inter(
+                                    color: color,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${sec.sectionNumber} — ${sec.displayTitle}',
+                            style: GoogleFonts.outfit(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (sec.displaySimpleExplanation.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              sec.displaySimpleExplanation,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                color: const Color(0xFFCBD5E1),
+                                fontSize: 11.5,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                          if (amend.isNotEmpty || prev.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              amend.isNotEmpty ? amend : prev,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                color: color,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
         ],
       ),
     );
@@ -812,7 +1130,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     if (_acts == null) return [];
     return _acts!.where((act) {
       if (_selectedActStatusFilter != 'ALL') {
-        if (act.status.trim().toUpperCase() != _selectedActStatusFilter.toUpperCase()) {
+        final f = _selectedActStatusFilter.trim().toLowerCase();
+        if (f == 'current') {
+          if (act.currentSectionsCount == 0 && act.status.trim().toLowerCase() != 'current') {
+            return false;
+          }
+        } else if (f == 'amended') {
+          if (act.amendedSectionsCount == 0) return false;
+        } else if (f == 'historical') {
+          if (act.historicalSectionsCount == 0) return false;
+        } else if (f == 'repealed') {
+          if (act.repealedSectionsCount == 0 && act.status.trim().toLowerCase() != 'repealed') {
+            return false;
+          }
+        } else if (act.status.trim().toLowerCase() != f) {
           return false;
         }
       }
@@ -836,18 +1167,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   Color _getActStatusColor(String status) {
-    switch (status.trim().toLowerCase()) {
-      case 'current':
-        return const Color(0xFF22C55E);
-      case 'amended':
-        return const Color(0xFF3B82F6);
-      case 'historical':
-        return const Color(0xFF94A3B8);
-      case 'repealed':
-        return const Color(0xFFF59E0B);
-      default:
-        return const Color(0xFF94A3B8);
-    }
+    return legalSectionStatusStyleFor(status).darkColor;
   }
 
   Widget _buildActsAndLawsSection() {
@@ -921,34 +1241,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 isSelected: _selectedActStatusFilter == 'ALL',
                 onTap: () => setState(() => _selectedActStatusFilter = 'ALL'),
               ),
-              const SizedBox(width: 6),
-              _buildActFilterChip(
-                label: tr('Current'),
-                isSelected: _selectedActStatusFilter == 'CURRENT',
-                badgeColor: const Color(0xFF22C55E),
-                onTap: () => setState(() => _selectedActStatusFilter = 'CURRENT'),
-              ),
-              const SizedBox(width: 6),
-              _buildActFilterChip(
-                label: tr('Amended'),
-                isSelected: _selectedActStatusFilter == 'AMENDED',
-                badgeColor: const Color(0xFF3B82F6),
-                onTap: () => setState(() => _selectedActStatusFilter = 'AMENDED'),
-              ),
-              const SizedBox(width: 6),
-              _buildActFilterChip(
-                label: tr('Historical'),
-                isSelected: _selectedActStatusFilter == 'HISTORICAL',
-                badgeColor: const Color(0xFF94A3B8),
-                onTap: () => setState(() => _selectedActStatusFilter = 'HISTORICAL'),
-              ),
-              const SizedBox(width: 6),
-              _buildActFilterChip(
-                label: tr('Repealed'),
-                isSelected: _selectedActStatusFilter == 'REPEALED',
-                badgeColor: const Color(0xFFF59E0B),
-                onTap: () => setState(() => _selectedActStatusFilter = 'REPEALED'),
-              ),
+              for (final st in legalSectionStatuses) ...[
+                const SizedBox(width: 6),
+                _buildActFilterChip(
+                  label: tr(st.title),
+                  isSelected: _selectedActStatusFilter == st.statusKey.toUpperCase(),
+                  badgeColor: st.darkColor,
+                  onTap: () => setState(() => _selectedActStatusFilter = st.statusKey.toUpperCase()),
+                ),
+              ],
             ],
           ),
         ),
@@ -1063,7 +1364,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => AdminActDetailScreen(act: act),
+                        builder: (_) => AdminActDetailScreen(
+                          act: act,
+                          initialStatusFilter: _selectedActStatusFilter == 'ALL'
+                              ? null
+                              : _selectedActStatusFilter.toLowerCase(),
+                        ),
                       ),
                     ).then((_) => _loadData());
                   },
@@ -1101,12 +1407,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 border: Border.all(color: statusColor.withValues(alpha: 0.4)),
                               ),
                               child: Text(
-                                act.status.toUpperCase(),
+                                tr(legalSectionStatusStyleFor(act.status).title),
                                 style: GoogleFonts.inter(
                                   color: statusColor,
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.bold,
-                                  letterSpacing: 0.4,
+                                  letterSpacing: 0.3,
                                 ),
                               ),
                             ),
@@ -1125,13 +1431,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
-                            Text(
-                              ' • ${act.year}',
-                              style: GoogleFonts.inter(
-                                color: const Color(0xFF64748B),
-                                fontSize: 12,
+                            if (act.year != null)
+                              Text(
+                                ' • ${act.year}',
+                                style: GoogleFonts.inter(
+                                  color: const Color(0xFF64748B),
+                                  fontSize: 12,
+                                ),
                               ),
-                            ),
                             if (act.shortName.isNotEmpty) ...[
                               Text(
                                 ' (${act.shortName})',
@@ -1148,30 +1455,44 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         // Section count badge & Arrow
                         Row(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF6366F1).withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.3)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
                                 children: [
-                                  const Icon(Icons.verified_rounded, size: 12, color: Color(0xFF818CF8)),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    '${act.sectionsCount} verified ${act.sectionsCount == 1 ? "section" : "sections"}',
-                                    style: GoogleFonts.inter(
-                                      color: const Color(0xFFA5B4FC),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF6366F1).withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.3)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.verified_rounded, size: 12, color: Color(0xFF818CF8)),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          '${act.sectionsCount} ${tr(act.sectionsCount == 1 ? "section" : "sections")}',
+                                          style: GoogleFonts.inter(
+                                            color: const Color(0xFFA5B4FC),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
+                                  if (act.amendedSectionsCount > 0)
+                                    _miniActStatusPill('${act.amendedSectionsCount} ${tr("Changed Law Sections")}', legalSectionStatusStyleFor('amended').darkColor),
+                                  if (act.historicalSectionsCount > 0)
+                                    _miniActStatusPill('${act.historicalSectionsCount} ${tr("Previous Law Sections")}', legalSectionStatusStyleFor('historical').darkColor),
+                                  if (act.repealedSectionsCount > 0)
+                                    _miniActStatusPill('${act.repealedSectionsCount} ${tr("No Longer in Force")}', legalSectionStatusStyleFor('repealed').darkColor),
                                 ],
                               ),
                             ),
-                            const Spacer(),
+                            const SizedBox(width: 6),
                             const Icon(
                               Icons.chevron_right_rounded,
                               color: Color(0xFF64748B),
@@ -1187,6 +1508,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             },
           ),
       ],
+    );
+  }
+
+  Widget _miniActStatusPill(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        style: GoogleFonts.inter(
+          color: color,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
     );
   }
 

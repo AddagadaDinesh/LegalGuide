@@ -122,6 +122,9 @@ class LegalSection {
 
   final String consequencesType; // 'penal', 'civil', 'order', 'fine', 'procedural'
 
+  final String rawLawName;
+  final String rawLawShortName;
+
   LegalSection({
     required this.id,
     required this.lawId,
@@ -193,6 +196,8 @@ class LegalSection {
     this.whatYouShouldDoTe = '',
     this.whatYouShouldDoHi = '',
     this.consequencesType = 'penal',
+    this.rawLawName = '',
+    this.rawLawShortName = '',
   });
 
   bool get hasTeluguTranslation => titleTe.isNotEmpty;
@@ -300,7 +305,7 @@ class LegalSection {
       case 17:
         return 'IR Code 2020';
       default:
-        return '';
+        return rawLawShortName;
     }
   }
 
@@ -339,6 +344,7 @@ class LegalSection {
       case 17:
         return 'Industrial Relations Code, 2020';
       default:
+        if (rawLawName.trim().isNotEmpty) return rawLawName.trim();
         return sourceName.isNotEmpty ? sourceName : 'Indian Law';
     }
   }
@@ -346,14 +352,28 @@ class LegalSection {
   String get statusDisplayLabel {
     switch (status.toLowerCase()) {
       case 'historical':
-        return tr('Historical / Former Provision');
+        return tr('Previous Law Sections');
       case 'repealed':
-        return tr('Repealed Provision');
+        return tr('No Longer in Force');
       case 'amended':
-        return tr('Amended Provision');
+        return tr('Changed Law Sections');
       case 'current':
       default:
-        return tr('Current Law');
+        return tr('Current Sections');
+    }
+  }
+
+  String get statusExplanation {
+    switch (status.toLowerCase()) {
+      case 'historical':
+        return tr('Earlier legal provisions retained for historical reference or cases relating to the past.');
+      case 'repealed':
+        return tr('Legal provisions that are no longer legally operative.');
+      case 'amended':
+        return tr('Legal provisions whose wording or rules have been changed. They may still be in force.');
+      case 'current':
+      default:
+        return tr('Legal provisions that are currently in force.');
     }
   }
 
@@ -627,6 +647,8 @@ class LegalSection {
       whatYouShouldDoTe: json['what_you_should_do_te']?.toString() ?? '',
       whatYouShouldDoHi: json['what_you_should_do_hi']?.toString() ?? '',
       consequencesType: json['consequences_type']?.toString() ?? 'penal',
+      rawLawName: (json['law_name'] ?? json['lawName'] ?? (json['law'] is Map ? json['law']['name'] : null))?.toString() ?? '',
+      rawLawShortName: (json['law_short_name'] ?? json['lawShortName'] ?? (json['law'] is Map ? json['law']['short_name'] : null))?.toString() ?? '',
     );
   }
 
@@ -710,6 +732,8 @@ class LegalSection {
       whatYouShouldDoTe: whatYouShouldDoTe,
       whatYouShouldDoHi: whatYouShouldDoHi,
       consequencesType: consequencesType,
+      rawLawName: rawLawName,
+      rawLawShortName: rawLawShortName,
     );
   }
 
@@ -717,6 +741,8 @@ class LegalSection {
 
         'id': id,
         'law': lawId,
+        'law_name': lawName,
+        'law_short_name': lawShortName,
         'section_number': sectionNumber,
         'provision_key': provisionKey,
         'title': title,

@@ -10,6 +10,7 @@ import '../models/law.dart';
 import '../models/legal_matter.dart';
 import '../models/legal_section.dart';
 import '../models/legal_section_version.dart';
+import '../models/awareness_topic.dart';
 import 'auth_service.dart';
 
 class SqliteLegalDb {
@@ -284,6 +285,35 @@ class SqliteLegalDb {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, is_active, updated_at)');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id, conversation_id)');
     } catch (_) {}
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS awareness_topics (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        title_te TEXT,
+        title_hi TEXT,
+        subtitle TEXT NOT NULL,
+        subtitle_te TEXT,
+        subtitle_hi TEXT,
+        category TEXT,
+        icon_name TEXT,
+        accent_color TEXT,
+        helpline_number TEXT,
+        helpline_label TEXT,
+        portal_name TEXT,
+        portal_url TEXT,
+        rights_json TEXT,
+        laws_json TEXT,
+        scenarios_json TEXT,
+        sources_json TEXT,
+        official_source_url TEXT,
+        official_source_name TEXT,
+        version INTEGER DEFAULT 1,
+        display_order INTEGER DEFAULT 10,
+        enabled INTEGER DEFAULT 1,
+        updated_at TEXT
+      )
+    ''');
   }
 
   static Future<void> _createTables(Database db) async {
@@ -475,6 +505,35 @@ class SqliteLegalDb {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, is_active, updated_at)');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id, conversation_id)');
     } catch (_) {}
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS awareness_topics (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        title_te TEXT,
+        title_hi TEXT,
+        subtitle TEXT NOT NULL,
+        subtitle_te TEXT,
+        subtitle_hi TEXT,
+        category TEXT,
+        icon_name TEXT,
+        accent_color TEXT,
+        helpline_number TEXT,
+        helpline_label TEXT,
+        portal_name TEXT,
+        portal_url TEXT,
+        rights_json TEXT,
+        laws_json TEXT,
+        scenarios_json TEXT,
+        sources_json TEXT,
+        official_source_url TEXT,
+        official_source_name TEXT,
+        version INTEGER DEFAULT 1,
+        display_order INTEGER DEFAULT 10,
+        enabled INTEGER DEFAULT 1,
+        updated_at TEXT
+      )
+    ''');
   }
 
   static Future<void> _seedInitialData(Database db) async {
@@ -865,6 +924,40 @@ class SqliteLegalDb {
           }
         }
 
+        // 5b. Dynamic Awareness Topics
+        if (delta['awareness_topics'] is List) {
+          for (final item in delta['awareness_topics']) {
+            final topicId = (item['topic_id'] ?? item['id'] ?? '').toString().trim();
+            if (topicId.isEmpty) continue;
+            batch.insert('awareness_topics', {
+              'id': topicId,
+              'title': item['title'] ?? '',
+              'title_te': item['title_te'] ?? '',
+              'title_hi': item['title_hi'] ?? '',
+              'subtitle': item['subtitle'] ?? '',
+              'subtitle_te': item['subtitle_te'] ?? '',
+              'subtitle_hi': item['subtitle_hi'] ?? '',
+              'category': item['category'] ?? 'Legal Awareness',
+              'icon_name': item['icon_name'] ?? 'shield',
+              'accent_color': item['accent_color'] ?? '#0D9488',
+              'helpline_number': item['helpline_number'] ?? '',
+              'helpline_label': item['helpline_label'] ?? '',
+              'portal_name': item['portal_name'] ?? '',
+              'portal_url': item['portal_url'] ?? '',
+              'rights_json': item['rights_json'] is String ? item['rights_json'] : jsonEncode(item['rights_json'] ?? item['rights'] ?? []),
+              'laws_json': item['laws_json'] is String ? item['laws_json'] : jsonEncode(item['laws_json'] ?? item['laws'] ?? []),
+              'scenarios_json': item['scenarios_json'] is String ? item['scenarios_json'] : jsonEncode(item['scenarios_json'] ?? item['scenarios'] ?? []),
+              'sources_json': item['sources_json'] is String ? item['sources_json'] : jsonEncode(item['sources_json'] ?? item['sources'] ?? item['official_sources'] ?? []),
+              'official_source_url': item['official_source_url'] ?? '',
+              'official_source_name': item['official_source_name'] ?? '',
+              'version': item['version'] is int ? item['version'] : (int.tryParse(item['version']?.toString() ?? '1') ?? 1),
+              'display_order': item['display_order'] is int ? item['display_order'] : (int.tryParse(item['display_order']?.toString() ?? '10') ?? 10),
+              'enabled': item['enabled'] == false ? 0 : 1,
+              'updated_at': item['updated_at'] ?? '',
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+          }
+        }
+
         // 6. Deleted / Repealed Section IDs
         if (delta['deleted_section_ids'] is List) {
           for (final id in delta['deleted_section_ids']) {
@@ -967,30 +1060,35 @@ class SqliteLegalDb {
     )).toList();
   }
 
-  static Future<List<LegalSection>> getSections({int? lawId, String? query}) async {
+  static Future<List<LegalSection>> getSections({int? lawId, String? query, String? status}) async {
     final db = await database;
-    String? whereClause;
-    List<dynamic>? whereArgs;
+    final List<String> whereClauses = [];
+    final List<dynamic> whereArgs = [];
 
-    if (lawId != null && query != null && query.trim().isNotEmpty) {
-      whereClause = 'law_id = ? AND (title LIKE ? OR title_te LIKE ? OR title_hi LIKE ? OR section_number LIKE ? OR keywords LIKE ? OR example_situation LIKE ? OR example_explanation LIKE ? OR quick_answer LIKE ? OR what_you_should_do LIKE ?)';
+    if (lawId != null) {
+      whereClauses.add('s.law_id = ?');
+      whereArgs.add(lawId);
+    }
+    if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+      whereClauses.add("LOWER(COALESCE(s.status, 'current')) = ?");
+      whereArgs.add(status.trim().toLowerCase());
+    }
+    if (query != null && query.trim().isNotEmpty) {
       final q = '%${query.trim()}%';
-      whereArgs = [lawId, q, q, q, q, q, q, q, q, q];
-    } else if (lawId != null) {
-      whereClause = 'law_id = ?';
-      whereArgs = [lawId];
-    } else if (query != null && query.trim().isNotEmpty) {
-      whereClause = 'title LIKE ? OR title_te LIKE ? OR title_hi LIKE ? OR section_number LIKE ? OR keywords LIKE ? OR example_situation LIKE ? OR example_explanation LIKE ? OR quick_answer LIKE ? OR what_you_should_do LIKE ?';
-      final q = '%${query.trim()}%';
-      whereArgs = [q, q, q, q, q, q, q, q, q];
+      whereClauses.add(
+        '(s.title LIKE ? OR s.title_te LIKE ? OR s.title_hi LIKE ? OR s.section_number LIKE ? OR s.keywords LIKE ? OR s.example_situation LIKE ? OR s.example_explanation LIKE ? OR s.quick_answer LIKE ? OR s.what_you_should_do LIKE ? OR s.amendment_info LIKE ? OR s.previous_version_ref LIKE ? OR l.name LIKE ? OR l.short_name LIKE ?)',
+      );
+      whereArgs.addAll([q, q, q, q, q, q, q, q, q, q, q, q, q]);
     }
 
-    final rows = await db.query(
-      'sections',
-      where: whereClause,
-      whereArgs: whereArgs,
-      orderBy: 'id ASC',
-    );
+    final whereSql = whereClauses.isNotEmpty ? 'WHERE ${whereClauses.join(' AND ')}' : '';
+    final rows = await db.rawQuery('''
+      SELECT s.*, l.name as law_name, l.short_name as law_short_name
+      FROM sections s
+      LEFT JOIN laws l ON s.law_id = l.id
+      $whereSql
+      ORDER BY s.id ASC
+    ''', whereArgs);
     final mapped = rows.map(_mapRowToSection).toList();
     final seen = <String>{};
     return mapped.where((s) => seen.add(s.provisionKey)).toList();
@@ -998,7 +1096,13 @@ class SqliteLegalDb {
 
   static Future<LegalSection?> getSectionById(int id) async {
     final db = await database;
-    final rows = await db.query('sections', where: 'id = ?', whereArgs: [id], limit: 1);
+    final rows = await db.rawQuery('''
+      SELECT s.*, l.name as law_name, l.short_name as law_short_name
+      FROM sections s
+      LEFT JOIN laws l ON s.law_id = l.id
+      WHERE s.id = ?
+      LIMIT 1
+    ''', [id]);
     if (rows.isEmpty) return null;
     return _mapRowToSection(rows.first);
   }
@@ -1058,6 +1162,36 @@ class SqliteLegalDb {
         relatedSectionIds: rel,
       );
     }).toList();
+  }
+
+  static Future<List<AwarenessTopic>> getAwarenessTopics() async {
+    final db = await database;
+    try {
+      final rows = await db.query(
+        'awareness_topics',
+        where: 'enabled = 1',
+        orderBy: 'display_order ASC, id ASC',
+      );
+      return rows.map((row) => AwarenessTopic.fromJson(row)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<AwarenessTopic?> getAwarenessTopicById(String id) async {
+    final db = await database;
+    try {
+      final rows = await db.query(
+        'awareness_topics',
+        where: 'id = ? AND enabled = 1',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) {
+        return AwarenessTopic.fromJson(rows.first);
+      }
+    } catch (_) {}
+    return null;
   }
 
   static Future<Map<String, String>> getSyncMetadata() async {
@@ -1165,9 +1299,21 @@ class SqliteLegalDb {
     final List<String> whereClauses = [];
     final List<dynamic> whereArgs = [];
 
+    String havingSql = '';
     if (status != null && status.isNotEmpty && status.toLowerCase() != 'all') {
-      whereClauses.add('LOWER(l.status) = ?');
-      whereArgs.add(status.toLowerCase());
+      final st = status.trim().toLowerCase();
+      if (st == 'amended') {
+        havingSql = 'HAVING SUM(CASE WHEN LOWER(s.status) = \'amended\' THEN 1 ELSE 0 END) > 0';
+      } else if (st == 'historical') {
+        havingSql = 'HAVING SUM(CASE WHEN LOWER(s.status) = \'historical\' THEN 1 ELSE 0 END) > 0';
+      } else if (st == 'current') {
+        havingSql = 'HAVING SUM(CASE WHEN LOWER(s.status) = \'current\' THEN 1 ELSE 0 END) > 0 OR LOWER(l.status) = \'current\'';
+      } else if (st == 'repealed') {
+        havingSql = 'HAVING SUM(CASE WHEN LOWER(s.status) = \'repealed\' THEN 1 ELSE 0 END) > 0 OR LOWER(l.status) = \'repealed\'';
+      } else {
+        whereClauses.add('LOWER(l.status) = ?');
+        whereArgs.add(st);
+      }
     }
 
     if (domain != null && domain.isNotEmpty && domain.toLowerCase() != 'all') {
@@ -1195,6 +1341,7 @@ class SqliteLegalDb {
       LEFT JOIN sections s ON l.id = s.law_id
       $whereSql
       GROUP BY l.id
+      $havingSql
       ORDER BY l.id ASC
     ''';
 
@@ -1338,6 +1485,8 @@ class SqliteLegalDb {
       whatYouShouldDoTe: r['what_you_should_do_te'] as String? ?? '',
       whatYouShouldDoHi: r['what_you_should_do_hi'] as String? ?? '',
       consequencesType: r['consequences_type'] as String? ?? 'penal',
+      rawLawName: r['law_name'] as String? ?? '',
+      rawLawShortName: r['law_short_name'] as String? ?? '',
     );
   }
 

@@ -333,6 +333,7 @@ class LegalUpdateRecord(models.Model):
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.CharField(max_length=150, blank=True)
     admin_notes = models.TextField(blank=True)
+    audit_log = models.JSONField(default=list, blank=True, help_text="Audit history of official-source checks, reviews, approvals, and rejections.")
 
     previous_version = models.PositiveIntegerField(null=True, blank=True)
     approved_version = models.PositiveIntegerField(null=True, blank=True)
@@ -452,3 +453,114 @@ class PublishedLegalUpdate(models.Model):
 
     def __str__(self):
         return f"[Published] {self.title} — {self.affected_law_short_name} s.{self.affected_section}"
+
+
+class AwarenessTopic(models.Model):
+    """
+    Central database model for practical everyday citizen awareness topics.
+    Synchronized over the air to mobile clients once admin-approved and published.
+
+    Pending, rejected, or unapproved records are NEVER returned to ordinary users.
+    """
+    STATUS_CHOICES = [
+        ("pending_review", "Pending Review"),
+        ("approved", "Approved"),
+        ("published", "Published"),
+        ("rejected", "Rejected"),
+    ]
+
+    VERIFICATION_CHOICES = [
+        ("unverified", "Unverified"),
+        ("verified", "Verified Official Source"),
+        ("failed", "Verification Failed"),
+    ]
+
+    topic_id = models.CharField(max_length=100, unique=True, help_text="Unique slug/key e.g. consumer_rights, tenant_rights")
+    title = models.CharField(max_length=200)
+    title_te = models.CharField(max_length=200, blank=True)
+    title_hi = models.CharField(max_length=200, blank=True)
+    subtitle = models.CharField(max_length=300)
+    subtitle_te = models.CharField(max_length=300, blank=True)
+    subtitle_hi = models.CharField(max_length=300, blank=True)
+    category = models.CharField(max_length=100, default="Legal Awareness")
+    icon_name = models.CharField(max_length=50, default="shield")
+    accent_color = models.CharField(max_length=20, default="#0D9488")
+    gradient_colors = models.JSONField(default=list, blank=True)
+    helpline_number = models.CharField(max_length=50, blank=True)
+    helpline_label = models.CharField(max_length=100, blank=True)
+    portal_name = models.CharField(max_length=100, blank=True)
+    portal_url = models.URLField(max_length=500, blank=True)
+
+    # Structured arrays of rights, laws, scenarios, sources
+    rights_json = models.JSONField(default=list, blank=True)
+    laws_json = models.JSONField(default=list, blank=True)
+    scenarios_json = models.JSONField(default=list, blank=True)
+    sources_json = models.JSONField(default=list, blank=True)
+
+    official_source_name = models.CharField(max_length=200, blank=True, default="India Code / Official Gazette")
+    official_source_url = models.URLField(max_length=500, blank=True, default="https://www.indiacode.gov.in/")
+
+    # Governance & Publishing Pipeline
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="pending_review")
+    verification_status = models.CharField(max_length=30, choices=VERIFICATION_CHOICES, default="unverified")
+    version = models.PositiveIntegerField(default=1)
+    display_order = models.PositiveIntegerField(default=10)
+    enabled = models.BooleanField(default=True)
+
+    submitted_by = models.CharField(max_length=150, blank=True)
+    reviewed_by = models.CharField(max_length=150, blank=True)
+    published_by = models.CharField(max_length=150, blank=True)
+    rejection_reason = models.TextField(blank=True)
+    admin_notes = models.TextField(blank=True)
+    audit_log = models.JSONField(default=list, blank=True, help_text="Audit history of submissions, reviews, approvals, rejections, and publications")
+
+    # Staged amendment fields for editing existing published topics
+    pending_amendment = models.JSONField(default=dict, blank=True, help_text="Staged proposal for updating an existing published topic")
+    amendment_status = models.CharField(max_length=30, default="none", choices=[
+        ("none", "None"),
+        ("pending_review", "Pending Review"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+    ])
+    amendment_submitted_by = models.CharField(max_length=150, blank=True)
+    amendment_rejection_reason = models.TextField(blank=True)
+    amendment_admin_notes = models.TextField(blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["display_order", "id"]
+
+    def __str__(self):
+        return f"[{self.status.upper()}] {self.title} ({self.topic_id})"
+
+
+class AwarenessTopicVersion(models.Model):
+    """Immutable archive of previous published versions of an AwarenessTopic."""
+    topic = models.ForeignKey(
+        AwarenessTopic,
+        on_delete=models.CASCADE,
+        related_name="versions"
+    )
+    version = models.PositiveIntegerField()
+    title = models.CharField(max_length=200)
+    subtitle = models.CharField(max_length=300)
+    category = models.CharField(max_length=100, default="Legal Awareness")
+    rights_json = models.JSONField(default=list, blank=True)
+    laws_json = models.JSONField(default=list, blank=True)
+    scenarios_json = models.JSONField(default=list, blank=True)
+    sources_json = models.JSONField(default=list, blank=True)
+    official_source_name = models.CharField(max_length=200, blank=True)
+    official_source_url = models.URLField(max_length=500, blank=True)
+    status = models.CharField(max_length=30, default="historical")
+    archived_at = models.DateTimeField(auto_now_add=True)
+    verified_by = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        ordering = ["-version"]
+        unique_together = ("topic", "version")
+
+    def __str__(self):
+        return f"{self.topic.title} (v{self.version})"

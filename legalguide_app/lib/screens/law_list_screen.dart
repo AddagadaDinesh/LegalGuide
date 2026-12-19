@@ -132,20 +132,43 @@ class _LawListScreenState extends State<LawListScreen> {
                                 itemCount: lawSections.length,
                                 itemBuilder: (context, secIndex) {
                                   final sec = lawSections[secIndex];
+                                  final stStyle = legalSectionStatusStyleFor(sec.status);
                                   return Material(
                                     color: Colors.transparent,
                                     child: ListTile(
                                       contentPadding: const EdgeInsets.symmetric(
                                         horizontal: 16,
-                                        vertical: 4,
+                                        vertical: 6,
                                       ),
-                                      title: Text(
-                                        '${sec.sectionNumber} - ${sec.displayTitle}',
-                                        style: GoogleFonts.inter(
-                                          color: style.color,
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 14,
-                                        ),
+                                      title: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              '${sec.sectionNumber} - ${sec.displayTitle}',
+                                              style: GoogleFonts.inter(
+                                                color: style.color,
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: stStyle.color.withValues(alpha: 0.12),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              sec.statusDisplayLabel,
+                                              style: GoogleFonts.inter(
+                                                color: stStyle.color,
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                       subtitle: Text(
                                         sec.displaySimpleExplanation,

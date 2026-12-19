@@ -4,6 +4,7 @@ import '../models/category.dart';
 import '../models/law.dart';
 import '../models/legal_section.dart';
 import '../models/legal_matter.dart';
+import '../models/awareness_topic.dart';
 
 class ApiException implements Exception {
   final String message;
@@ -43,9 +44,19 @@ class ApiService {
     return laws;
   }
 
-  static Future<List<LegalSection>> fetchSections({int? lawId}) async {
+  static Future<List<LegalSection>> fetchSections({int? lawId, String? status}) async {
+    final queryParams = <String, String>{};
+    if (lawId != null) {
+      queryParams['law_id'] = lawId.toString();
+    }
+    if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+      queryParams['status'] = status.trim().toLowerCase();
+    }
+    final uri = Uri.parse('$baseUrl/sections/').replace(
+      queryParameters: queryParams.isNotEmpty ? queryParams : null,
+    );
     final response = await http
-        .get(Uri.parse('$baseUrl/sections/'))
+        .get(uri)
         .timeout(const Duration(seconds: 4));
     if (response.statusCode != 200) {
       throw ApiException('Failed to load sections (${response.statusCode})');
@@ -55,6 +66,10 @@ class ApiService {
         data.map((json) => LegalSection.fromJson(json)).toList();
     if (lawId != null) {
       sections = sections.where((sec) => sec.lawId == lawId).toList();
+    }
+    if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+      final st = status.trim().toLowerCase();
+      sections = sections.where((sec) => sec.status.toLowerCase() == st).toList();
     }
     return sections;
   }
@@ -121,6 +136,18 @@ class ApiService {
       throw ApiException('Failed to fetch feature config (${response.statusCode})');
     }
     return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Fetch published Legal Awareness topics
+  static Future<List<AwarenessTopic>> fetchAwarenessTopics() async {
+    final response = await http
+        .get(Uri.parse('$baseUrl/awareness/'))
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode != 200) {
+      throw ApiException('Failed to fetch awareness topics (${response.statusCode})');
+    }
+    final List<dynamic> data = jsonDecode(response.body);
+    return data.map((item) => AwarenessTopic.fromJson(Map<String, dynamic>.from(item as Map))).toList();
   }
 }
 

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/law.dart';
+import '../models/legal_section.dart';
 import 'api_service.dart';
 import 'auth_service.dart';
 import 'sqlite_legal_db.dart';
@@ -447,6 +448,59 @@ class AdminAnalyticsService {
       status: status,
       domain: domain,
       query: search,
+    );
+  }
+
+  /// Fetches canonical legal sections for Admin Dashboard filtered by status
+  /// ('current', 'amended', 'historical', 'repealed'), lawId, or search query.
+  /// First attempts the authenticated admin endpoint, falling back to local SQLite.
+  static Future<List<LegalSection>> fetchAdminSections({
+    String? status,
+    int? lawId,
+    String? search,
+  }) async {
+    final token = AuthService.token;
+    if (token != null) {
+      try {
+        final queryParams = <String, String>{};
+        if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+          queryParams['status'] = status.trim().toLowerCase();
+        }
+        if (lawId != null) {
+          queryParams['law_id'] = lawId.toString();
+        }
+        if (search != null && search.trim().isNotEmpty) {
+          queryParams['search'] = search.trim();
+        }
+
+        final uri = Uri.parse('${ApiService.baseUrl}/admin/legal-sections/').replace(
+          queryParameters: queryParams.isNotEmpty ? queryParams : null,
+        );
+
+        final response = await http.get(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Token $token',
+          },
+        ).timeout(const Duration(seconds: 8));
+
+        if (response.statusCode == 200) {
+          final json = jsonDecode(response.body) as Map<String, dynamic>;
+          final rawSections = json['sections'] as List? ?? [];
+          return rawSections
+              .map((e) => LegalSection.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+        }
+      } catch (_) {
+        // Fall back to local SQLite
+      }
+    }
+
+    return await SqliteLegalDb.getSections(
+      lawId: lawId,
+      query: search,
+      status: status,
     );
   }
 
@@ -1031,6 +1085,187 @@ class AdminAnalyticsService {
       }
     } catch (e) {
       return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Creates a new Legal Awareness topic proposal (status: pending_review)
+  static Future<Map<String, dynamic>> createAwarenessTopic(Map<String, dynamic> topicData) async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return {'success': false, 'error': 'Administrator authentication required.'};
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/admin/awareness/create/'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+        body: jsonEncode(topicData),
+      ).timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        refreshPendingCount();
+        return {'success': true, 'message': data['message'] ?? 'Topic submitted for review.', 'topic': data['topic']};
+      } else {
+        return {'success': false, 'error': data['error'] ?? 'Submission failed (${response.statusCode})'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Approves a pending Legal Awareness topic
+  static Future<Map<String, dynamic>> approveAwarenessTopic(int id) async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return {'success': false, 'error': 'Administrator authentication required.'};
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/admin/awareness/$id/approve/'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
+      if (response.statusCode == 200) {
+        refreshPendingCount();
+        return {'success': true, 'message': data['message'] ?? 'Topic approved successfully.'};
+      } else {
+        return {'success': false, 'error': data['error'] ?? 'Approval failed (${response.statusCode})'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Rejects a pending Legal Awareness topic
+  static Future<Map<String, dynamic>> rejectAwarenessTopic(int id, {required String reason}) async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return {'success': false, 'error': 'Administrator authentication required.'};
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/admin/awareness/$id/reject/'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+        body: jsonEncode({'reason': reason}),
+      ).timeout(const Duration(seconds: 10));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
+      if (response.statusCode == 200) {
+        refreshPendingCount();
+        return {'success': true, 'message': data['message'] ?? 'Topic rejected.'};
+      } else {
+        return {'success': false, 'error': data['error'] ?? 'Rejection failed (${response.statusCode})'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Publishes an approved Legal Awareness topic
+  static Future<Map<String, dynamic>> publishAwarenessTopic(int id) async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return {'success': false, 'error': 'Administrator authentication required.'};
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/admin/awareness/$id/publish/'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+      ).timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
+      if (response.statusCode == 200) {
+        refreshPendingCount();
+        return {'success': true, 'message': data['message'] ?? 'Topic published successfully.'};
+      } else {
+        return {'success': false, 'error': data['error'] ?? 'Publication failed (${response.statusCode})'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Proposes a new statutory law or section update (status: pending_review)
+  static Future<Map<String, dynamic>> createStatutoryUpdate(Map<String, dynamic> updateData) async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return {'success': false, 'error': 'Administrator authentication required.'};
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/admin/legal-updates/create/'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+        body: jsonEncode(updateData),
+      ).timeout(const Duration(seconds: 12));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>? ?? {};
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        refreshPendingCount();
+        return {'success': true, 'message': data['message'] ?? 'Legal update submitted for review.', 'record': data['record']};
+      } else {
+        return {'success': false, 'error': data['error'] ?? 'Submission failed (${response.statusCode})'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Network error: $e'};
+    }
+  }
+
+  /// Fetches awareness topics from the admin pipeline with optional status or search filter.
+  static Future<List<Map<String, dynamic>>> fetchAdminAwarenessTopics({
+    String? status,
+    String? search,
+  }) async {
+    final token = AuthService.token;
+    if (token == null && !AuthService.isAdmin) {
+      return [];
+    }
+
+    final queryParams = <String, String>{};
+    if (status != null && status.isNotEmpty) queryParams['status'] = status;
+    if (search != null && search.isNotEmpty) queryParams['search'] = search;
+
+    final uri = Uri.parse('${ApiService.baseUrl}/admin/awareness/').replace(
+      queryParameters: queryParams.isNotEmpty ? queryParams : null,
+    );
+
+    try {
+      final response = await http.get(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Token $token',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        final list = (decoded['topics'] as List? ?? []);
+        return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+      return [];
+    } catch (e) {
+      return [];
     }
   }
 }

@@ -55,8 +55,17 @@ class BookmarkService {
     _activeUserId = userId;
     final prefs = await SharedPreferences.getInstance();
     final key = _storageKeyFor(userId);
-    final list = prefs.getStringList(key) ?? [];
-    _cachedIds = list.map((e) => int.tryParse(e)).whereType<int>().toSet();
+    final rawList = prefs.getStringList(key) ?? [];
+
+    // Parse valid ints, deduplicate, and discard any non-integer corrupted strings
+    final parsed = rawList.map((e) => int.tryParse(e)).whereType<int>().toSet();
+    _cachedIds = parsed;
+
+    // Sanitize physical storage if duplicates or non-integer corruptions were present
+    if (rawList.length != parsed.length) {
+      await prefs.setStringList(key, parsed.map((id) => id.toString()).toList());
+    }
+
     bookmarkVersion.value++;
   }
 
@@ -85,24 +94,41 @@ class BookmarkService {
     return Set<int>.from(_cachedIds!);
   }
 
-  /// Returns the full list of saved LegalSection records for the active account.
-  /// Acts as the unified single source of truth for both SavedScreen and the bottom navigation badge.
-  static Future<List<LegalSection>> getSavedSections() async {
+  /// Returns only the valid section IDs for the active user,
+  /// verified against the legal repository / valid IDs.
+  /// Eliminates orphaned, legacy, or non-existent section IDs for all accounts.
+  static Future<Set<int>> getValidSavedIds() async {
     final bookmarkedIds = await getBookmarkedIds();
-    if (validSectionIdsOverride != null) {
-      try {
-        final sections = await LegalDataRepository.loadSections();
-        if (sections.isNotEmpty) {
-          return sections
-              .where((s) => bookmarkedIds.contains(s.id) && validSectionIdsOverride!.contains(s.id))
-              .toList();
-        }
-      } catch (_) {}
+    if (bookmarkedIds.isEmpty) return <int>{};
+
+    final validIds = await getValidSectionIds();
+    if (validIds.isNotEmpty) {
+      return bookmarkedIds.where((id) => validIds.contains(id)).toSet();
     }
+
     try {
       final sections = await LegalDataRepository.loadSections();
       if (sections.isNotEmpty) {
-        return sections.where((s) => bookmarkedIds.contains(s.id)).toList();
+        final catalogIds = sections.map((s) => s.id).toSet();
+        return bookmarkedIds.where((id) => catalogIds.contains(id)).toSet();
+      }
+    } catch (_) {}
+
+    // When valid section catalog is unavailable in pure unit test without override,
+    // fallback to bookmarkedIds
+    return bookmarkedIds;
+  }
+
+  /// Returns the full list of saved LegalSection records for the active account.
+  /// Acts as the unified single source of truth for both SavedScreen and the bottom navigation badge.
+  static Future<List<LegalSection>> getSavedSections() async {
+    final validSavedIds = await getValidSavedIds();
+    if (validSavedIds.isEmpty) return [];
+
+    try {
+      final sections = await LegalDataRepository.loadSections();
+      if (sections.isNotEmpty) {
+        return sections.where((s) => validSavedIds.contains(s.id)).toList();
       }
     } catch (_) {}
     return [];
@@ -145,17 +171,8 @@ class BookmarkService {
   /// Uses the exact same source of truth as SavedScreen, ensuring the badge
   /// and the Saved page always match 1:1.
   static Future<int> count() async {
-    final bookmarkedIds = await getBookmarkedIds();
-    if (validSectionIdsOverride != null) {
-      return bookmarkedIds.where((id) => validSectionIdsOverride!.contains(id)).length;
-    }
-    try {
-      final sections = await LegalDataRepository.loadSections();
-      if (sections.isNotEmpty) {
-        return sections.where((s) => bookmarkedIds.contains(s.id)).length;
-      }
-    } catch (_) {}
-    return bookmarkedIds.length;
+    final validSavedIds = await getValidSavedIds();
+    return validSavedIds.length;
   }
 
   /// Synchronizes bookmarks with backend for the active authenticated user

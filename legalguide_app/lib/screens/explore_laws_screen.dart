@@ -27,6 +27,7 @@ import 'legal_help_screen.dart';
 import 'matter_detail_screen.dart';
 import 'railway_rules_screen.dart';
 import 'section_detail_screen.dart';
+import 'status_sections_screen.dart';
 import 'traffic_rules_screen.dart';
 
 class ExploreLawsScreen extends StatefulWidget {
@@ -59,6 +60,7 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
   bool _loading = true;
 
   int? _selectedCategoryId;
+  String _selectedStatusFilter = 'all'; // 'all', 'current', 'amended', 'historical', 'repealed'
   late final TextEditingController _searchController;
   String _query = '';
   Timer? _searchRecordDebounce;
@@ -93,6 +95,7 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
     _searchController.clear();
     _query = '';
     _selectedCategoryId = widget.lockedCategoryId;
+    _selectedStatusFilter = 'all';
     final bookmarks = await BookmarkService.getBookmarkedIds();
     if (mounted) {
       setState(() {
@@ -459,9 +462,7 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
     return false;
   }
 
-  List<LegalSection> get _filtered {
-    final lookup = _lookup;
-    if (lookup == null) return [];
+  List<LegalSection> _sectionsForCategory(SectionLookup lookup) {
     final seen = <String>{};
     return _sections.where((section) {
       if (!seen.add(section.provisionKey)) return false;
@@ -469,8 +470,31 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
         final category = lookup.categoryFor(section);
         if (category?.id != _selectedCategoryId) return false;
       }
+      return true;
+    }).toList();
+  }
+
+  List<LegalSection> get _filtered {
+    final lookup = _lookup;
+    if (lookup == null) return [];
+    final seen = <String>{};
+    return _sections.where((section) {
+      if (!seen.add(section.provisionKey)) return false;
+      if (_selectedStatusFilter != 'all' &&
+          section.status.trim().toLowerCase() != _selectedStatusFilter) {
+        return false;
+      }
+      if (_selectedCategoryId != null) {
+        final category = lookup.categoryFor(section);
+        if (category?.id != _selectedCategoryId) return false;
+      }
       if (_query.isEmpty) return true;
       final q = _query.toLowerCase();
+      final lawName = (lookup.lawFor(section)?.displayName ?? section.lawName).toLowerCase();
+      final lawShort = (lookup.lawShortNameFor(section).isNotEmpty
+              ? lookup.lawShortNameFor(section)
+              : section.lawShortName)
+          .toLowerCase();
       return section.sectionNumber.toLowerCase().contains(q) ||
           section.title.toLowerCase().contains(q) ||
           section.titleTe.toLowerCase().contains(q) ||
@@ -485,6 +509,10 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
           section.legalText.toLowerCase().contains(q) ||
           section.relevantDocuments.toLowerCase().contains(q) ||
           section.keywords.toLowerCase().contains(q) ||
+          section.amendmentInfo.toLowerCase().contains(q) ||
+          (section.previousVersionRef?.toLowerCase().contains(q) ?? false) ||
+          lawName.contains(q) ||
+          lawShort.contains(q) ||
           _matchesMultilingualKeywords(section, q);
     }).toList();
   }
@@ -587,8 +615,65 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 36,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      ChoiceChip(
+                        label: Text(tr('All')),
+                        selected: _selectedStatusFilter == 'all',
+                        onSelected: (_) => setState(() => _selectedStatusFilter = 'all'),
+                        selectedColor: AppColors.accent,
+                        backgroundColor: AppColors.surface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                          side: const BorderSide(color: AppColors.border),
+                        ),
+                        labelStyle: GoogleFonts.inter(
+                          color: _selectedStatusFilter == 'all' ? Colors.white : AppColors.textPrimary,
+                          fontSize: 12,
+                          fontWeight: _selectedStatusFilter == 'all' ? FontWeight.w600 : FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      for (final st in legalSectionStatuses) ...[
+                        ChoiceChip(
+                          avatar: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: _selectedStatusFilter == st.statusKey ? Colors.white : st.color,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          label: Text(tr(st.title)),
+                          selected: _selectedStatusFilter == st.statusKey,
+                          onSelected: (_) => setState(() => _selectedStatusFilter = st.statusKey),
+                          selectedColor: st.color,
+                          backgroundColor: AppColors.surface,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                            side: BorderSide(
+                              color: _selectedStatusFilter == st.statusKey
+                                  ? st.color
+                                  : st.color.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          labelStyle: GoogleFonts.inter(
+                            color: _selectedStatusFilter == st.statusKey ? Colors.white : st.color,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
                 if (widget.showCategoryFilterBar) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                   SizedBox(
                     height: 36,
                     child: ListView(
@@ -731,74 +816,323 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
               ),
             ),
           ),
-        if (filtered.isNotEmpty ||
-            (_matchedFeatureGuides.isEmpty &&
-                _matchedEmergencyScenarios.isEmpty &&
-                _matchedRailwayFines.isEmpty &&
-                _matchedCategories.isEmpty &&
-                _matchedMatters.isEmpty)) ...[
+        if (_query.isEmpty && _selectedStatusFilter == 'all') ...[
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20.0),
-              child: SectionHeading(
-                title: _query.isEmpty
-                    ? '${tr("Available Provisions")} (${filtered.length})'
-                    : '${tr("Sections")} (${filtered.length})',
-                icon: Icons.menu_book_rounded,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SectionHeading(
+                    title: tr('Browse by Legal Status'),
+                    icon: Icons.rule_rounded,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    tr('Select a legal status group to browse its Acts and sections separately.'),
+                    style: GoogleFonts.inter(
+                      color: AppColors.textSecondary,
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  for (final st in legalSectionStatuses) ...[
+                    _buildStatusGroupCard(st, _sectionsForCategory(lookup), lookup),
+                    const SizedBox(height: 12),
+                  ],
+                ],
               ),
             ),
           ),
-          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+        ] else ...[
+          if (_selectedStatusFilter != 'all')
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                child: _buildSelectedStatusBanner(legalSectionStatusStyleFor(_selectedStatusFilter)),
+              ),
+            ),
+          if (filtered.isNotEmpty)
+            for (final st in legalSectionStatuses) ...[
+              if (_selectedStatusFilter == 'all' || _selectedStatusFilter == st.statusKey) ...[
+                if (filtered.any((s) => s.status.trim().toLowerCase() == st.statusKey)) ...[
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+                      child: _buildStatusResultsHeader(
+                        st,
+                        filtered.where((s) => s.status.trim().toLowerCase() == st.statusKey).length,
+                      ),
+                    ),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20.0),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          final groupSections = filtered
+                              .where((s) => s.status.trim().toLowerCase() == st.statusKey)
+                              .toList();
+                          final section = groupSections[index];
+                          return LegalSectionCard(
+                            section: section,
+                            lawShortName: lookup.lawShortNameFor(section),
+                            breadcrumb: lookup.breadcrumbFor(section),
+                            isBookmarked: _bookmarkedIds.contains(section.id),
+                            isFrequentlyViewed:
+                                (_viewCounts[section.id] ?? 0) >= ViewCountService.frequentThreshold,
+                            accentColor: categoryStyleFor(lookup.categoryNameFor(section)).color,
+                            onBookmarkToggle: () => _toggleBookmark(section.id),
+                            onTap: () => _openSection(section),
+                          );
+                        },
+                        childCount: filtered
+                            .where((s) => s.status.trim().toLowerCase() == st.statusKey)
+                            .length,
+                      ),
+                    ),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                ],
+              ],
+            ]
+          else
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(20.0),
+                child: _matchedFeatureGuides.isEmpty &&
+                        _matchedEmergencyScenarios.isEmpty &&
+                        _matchedRailwayFines.isEmpty &&
+                        _matchedCategories.isEmpty &&
+                        _matchedMatters.isEmpty
+                    ? Center(
+                        child: Column(
+                          children: [
+                            const Icon(Icons.search_off_rounded, size: 44, color: AppColors.textMuted),
+                            const SizedBox(height: 10),
+                            Text(
+                              tr('No matching legal sections or guides found.'),
+                              style: GoogleFonts.inter(color: AppColors.textSecondary, fontSize: 13.5),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
         ],
-        if (filtered.isEmpty)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.all(20.0),
-              child: _matchedFeatureGuides.isEmpty &&
-                      _matchedEmergencyScenarios.isEmpty &&
-                      _matchedRailwayFines.isEmpty &&
-                      _matchedCategories.isEmpty &&
-                      _matchedMatters.isEmpty
-                  ? Center(
-                      child: Column(
+        const SliverToBoxAdapter(child: SizedBox(height: 20)),
+      ],
+    );
+  }
+
+  Widget _buildStatusGroupCard(
+    LegalStatusStyle st,
+    List<LegalSection> categorySections,
+    SectionLookup lookup,
+  ) {
+    final matching = categorySections
+        .where((s) => s.status.trim().toLowerCase() == st.statusKey)
+        .toList();
+    final lawCount = matching.map((s) => s.lawId).toSet().length;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: st.color.withValues(alpha: 0.32)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0F172A).withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () async {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => StatusSectionsScreen(
+                  statusKey: st.statusKey,
+                  categoryId: _selectedCategoryId,
+                ),
+              ),
+            );
+            final bookmarks = await BookmarkService.getBookmarkedIds();
+            final counts = await ViewCountService.getAllCounts();
+            if (mounted) {
+              setState(() {
+                _bookmarkedIds = bookmarks;
+                _viewCounts = counts;
+              });
+            }
+          },
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: st.color.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: st.color.withValues(alpha: 0.28)),
+                  ),
+                  child: Icon(st.icon, color: st.color, size: 24),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          const Icon(Icons.search_off_rounded, size: 44, color: AppColors.textMuted),
-                          const SizedBox(height: 10),
-                          Text(
-                            tr('No matching legal sections or guides found.'),
-                            style: GoogleFonts.inter(color: AppColors.textSecondary, fontSize: 13.5),
+                          Expanded(
+                            child: Text(
+                              tr(st.title),
+                              style: GoogleFonts.outfit(
+                                color: AppColors.textPrimary,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: st.color.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              '${matching.length}',
+                              style: GoogleFonts.inter(
+                                color: st.color,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          )
-        else
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 20.0),
-            sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final section = filtered[index];
-                  return LegalSectionCard(
-                    section: section,
-                    lawShortName: lookup.lawShortNameFor(section),
-                    breadcrumb: lookup.breadcrumbFor(section),
-                    isBookmarked: _bookmarkedIds.contains(section.id),
-                    isFrequentlyViewed:
-                        (_viewCounts[section.id] ?? 0) >= ViewCountService.frequentThreshold,
-                    accentColor: categoryStyleFor(lookup.categoryNameFor(section)).color,
-                    onBookmarkToggle: () => _toggleBookmark(section.id),
-                    onTap: () => _openSection(section),
-                  );
-                },
-                childCount: filtered.length,
-              ),
+                      const SizedBox(height: 5),
+                      Text(
+                        tr(st.explanation),
+                        style: GoogleFonts.inter(
+                          color: AppColors.textSecondary,
+                          fontSize: 12.5,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '${matching.length} ${tr(matching.length == 1 ? "section" : "sections")} · $lawCount ${tr(lawCount == 1 ? "Act" : "Acts")}',
+                        style: GoogleFonts.inter(
+                          color: st.color,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.chevron_right_rounded, color: st.color, size: 22),
+              ],
             ),
           ),
-        const SliverToBoxAdapter(child: SizedBox(height: 20)),
-      ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSelectedStatusBanner(LegalStatusStyle st) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: st.color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: st.color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(st.icon, color: st.color, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr(st.title),
+                  style: GoogleFonts.outfit(
+                    color: st.color,
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  tr(st.explanation),
+                  style: GoogleFonts.inter(
+                    color: AppColors.textPrimary,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusResultsHeader(LegalStatusStyle st, int count) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: st.color.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: st.color.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          Icon(st.icon, color: st.color, size: 17),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${tr(st.title)} ($count)',
+                  style: GoogleFonts.outfit(
+                    color: st.color,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                  ),
+                ),
+                Text(
+                  tr(st.explanation),
+                  style: GoogleFonts.inter(
+                    color: AppColors.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
