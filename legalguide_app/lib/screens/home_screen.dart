@@ -21,6 +21,7 @@ import '../utils/section_lookup.dart';
 import '../widgets/icon_badge.dart';
 import '../widgets/legal_section_card.dart';
 import '../widgets/section_heading.dart';
+import '../widgets/voice_search_modal.dart';
 import 'arrest_detention_screen.dart';
 import 'category_overview_screen.dart';
 import 'documents_screen.dart';
@@ -30,6 +31,7 @@ import 'legal_help_screen.dart';
 import 'legal_updates_screen.dart';
 import 'section_detail_screen.dart';
 import 'admin_dashboard_screen.dart';
+import 'voice_navigator/voice_navigator_hub_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final VoidCallback onOpenExplore;
@@ -784,6 +786,130 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _voiceNavigatorEntryCard() {
+    return Semantics(
+      label: '${tr("Citizen Voice Service Navigator")}, ${tr("Guided Telugu, Hindi & English voice help for certificates, ration card, pension & RTO")}',
+      button: true,
+      child: Container(
+        key: const ValueKey('home_voice_navigator_card'),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFF0F766E), Color(0xFF0D9488)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF0F766E).withValues(alpha: 0.22),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                AnalyticsService.trackFeature('voice_navigator');
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => const VoiceNavigatorHubScreen()),
+                );
+              },
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.3),
+                          width: 1,
+                        ),
+                      ),
+                      child: const Center(
+                        child: Icon(Icons.record_voice_over_rounded, color: Colors.white, size: 24),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  tr('Citizen Voice Service Navigator'),
+                                  maxLines: 2,
+                                  softWrap: true,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                    color: Colors.white,
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  'VOICE',
+                                  style: GoogleFonts.inter(
+                                    color: Colors.white,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            tr('Guided Telugu, Hindi & English voice help for certificates, ration card, pension & RTO'),
+                            maxLines: 2,
+                            softWrap: true,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              color: Colors.white.withValues(alpha: 0.9),
+                              fontSize: 12.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _categoryCard(Category category) {
     final style = categoryStyleFor(category.name);
     return InkWell(
@@ -939,7 +1065,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onTap: widget.onOpenExplore,
                       borderRadius: BorderRadius.circular(AppRadius.pill),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 18),
+                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
                         decoration: BoxDecoration(
                           color: AppColors.surface,
                           borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -956,6 +1082,23 @@ class _HomeScreenState extends State<HomeScreen> {
                                 overflow: TextOverflow.ellipsis,
                                 style: GoogleFonts.inter(color: AppColors.textMuted, fontSize: 14),
                               ),
+                            ),
+                            IconButton(
+                              key: const ValueKey('home_search_mic_button'),
+                              icon: const Icon(Icons.mic_rounded, color: AppColors.accent, size: 22),
+                              tooltip: tr('Speak to search'),
+                              padding: const EdgeInsets.all(4),
+                              constraints: const BoxConstraints(),
+                              onPressed: () async {
+                                final spoken = await showVoiceSearchModal(
+                                  context: context,
+                                  hintText: tr('Say law name, section number, or topic...'),
+                                  allowCodeMixed: true,
+                                );
+                                if (spoken != null && spoken.isNotEmpty && context.mounted) {
+                                  _openSearchSuggestion(spoken);
+                                }
+                              },
                             ),
                           ],
                         ),
@@ -1042,6 +1185,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     SectionHeading(title: tr('Legal Awareness'), icon: Icons.campaign_rounded),
                     const SizedBox(height: 12),
                     _legalAwarenessParentCard(),
+                    const SizedBox(height: 14),
+                    _voiceNavigatorEntryCard(),
                     const SizedBox(height: 16),
                     if (!_hasSyncedBefore &&
                         _lastSyncTime == null &&

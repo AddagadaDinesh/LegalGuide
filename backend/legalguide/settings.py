@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     "assistant",
     "accounts",
     "analytics",
+    "voice_navigator",
 ]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

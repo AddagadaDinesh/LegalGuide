@@ -386,13 +386,17 @@ class _AssistantPanelState extends State<AssistantPanel> {
   }
 
   Future<void> _openVoiceInput() async {
+    await TtsService.instance.stop(); // Interrupt any active TTS playback cleanly
+    if (!mounted) return;
     final spoken = await showVoiceSearchModal(
       context: context,
       hintText: tr('Ask any legal question in Telugu, Hindi, or English...'),
+      allowCodeMixed: true,
     );
     if (spoken != null && spoken.isNotEmpty) {
       setState(() {
         _controller.text = spoken;
+        _controller.selection = TextSelection.collapsed(offset: spoken.length);
       });
     }
   }
@@ -530,6 +534,35 @@ class _AssistantPanelState extends State<AssistantPanel> {
                 ),
               ],
             ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: tr('Select Language'),
+            icon: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                LocaleService.language.value == 'te'
+                    ? 'తె'
+                    : (LocaleService.language.value == 'hi' ? 'हि' : 'EN'),
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            onSelected: (code) async {
+              await TtsService.instance.stop();
+              await LocaleService.setLanguage(code);
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'en', child: Text('English')),
+              PopupMenuItem(value: 'te', child: Text('తెలుగు (Telugu)')),
+              PopupMenuItem(value: 'hi', child: Text('हिन्दी (Hindi)')),
+            ],
           ),
           IconButton(
             icon: const Icon(Icons.history_rounded, color: Colors.white, size: 21),

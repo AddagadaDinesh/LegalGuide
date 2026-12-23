@@ -4,26 +4,44 @@ import 'package:google_fonts/google_fonts.dart';
 import '../localization/app_strings.dart';
 import '../services/locale_service.dart';
 import '../services/speech_service.dart';
+import '../services/tts_service.dart';
 import '../theme/app_theme.dart';
 
-/// Shows a rich bottom sheet for voice input (Speech to Text)
-/// Returns recognized text if accepted, or null if cancelled.
+/// Shows a modern bottom sheet for voice input (Speech to Text) with live waveform,
+/// editable transcript, noisy-audio/timeout recovery, and text fallback.
+/// Returns the final confirmed query if accepted, or null if cancelled.
 Future<String?> showVoiceSearchModal({
   required BuildContext context,
   String? hintText,
+  String? initialLanguageCode,
+  bool allowCodeMixed = false,
 }) async {
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (ctx) => VoiceSearchModal(hintText: hintText),
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+      child: VoiceSearchModal(
+        hintText: hintText,
+        initialLanguageCode: initialLanguageCode,
+        allowCodeMixed: allowCodeMixed,
+      ),
+    ),
   );
 }
 
 class VoiceSearchModal extends StatefulWidget {
   final String? hintText;
+  final String? initialLanguageCode;
+  final bool allowCodeMixed;
 
-  const VoiceSearchModal({super.key, this.hintText});
+  const VoiceSearchModal({
+    super.key,
+    this.hintText,
+    this.initialLanguageCode,
+    this.allowCodeMixed = false,
+  });
 
   @override
   State<VoiceSearchModal> createState() => _VoiceSearchModalState();
@@ -31,55 +49,69 @@ class VoiceSearchModal extends StatefulWidget {
 
 class _VoiceSearchModalState extends State<VoiceSearchModal>
     with SingleTickerProviderStateMixin {
-  late AnimationController _animController;
-  late Animation<double> _pulseAnimation;
-  String _spokenText = '';
-  String _selectedLocale = 'auto';
+  late final AnimationController _animController;
+  late final Animation<double> _pulseAnimation;
+  late final TextEditingController _editController;
+  late final FocusNode _editFocusNode;
+
+  String _selectedLocale = 'en_IN';
   bool _isListening = false;
+  bool _isTypingOverride = false;
   String _statusMessage = '';
+  SpeechErrorInfo? _lastError;
   double _soundLevel = 0.0;
 
-  final List<Map<String, String>> _availableLanguages = const [
-    {'name': '🌐 Auto', 'code': 'auto'},
-    {'name': 'తెలుగు (Telugu)', 'code': 'te_IN'},
-    {'name': 'हिन्दी (Hindi)', 'code': 'hi_IN'},
-    {'name': 'English', 'code': 'en_IN'},
-    {'name': 'தமிழ் (Tamil)', 'code': 'ta_IN'},
-    {'name': 'ಕನ್ನಡ (Kannada)', 'code': 'kn_IN'},
-    {'name': 'മലയാളം (Malayalam)', 'code': 'ml_IN'},
-    {'name': 'मराठी (Marathi)', 'code': 'mr_IN'},
-    {'name': 'বাংলা (Bengali)', 'code': 'bn_IN'},
-    {'name': 'ગુજરાતી (Gujarati)', 'code': 'gu_IN'},
-    {'name': 'ਪੰਜਾਬੀ (Punjabi)', 'code': 'pa_IN'},
-    {'name': 'اردو (Urdu)', 'code': 'ur_IN'},
-  ];
+  List<Map<String, String>> get _availableLanguages => [
+        const {'name': '🌐 Auto', 'code': 'auto'},
+        const {'name': 'English', 'code': 'en_IN'},
+        const {'name': 'తెలుగు (Telugu)', 'code': 'te_IN'},
+        if (widget.allowCodeMixed) const {'name': 'తెలుగు + EN', 'code': 'te_en'},
+        const {'name': 'हिन्दी (Hindi)', 'code': 'hi_IN'},
+      ];
 
   @override
   void initState() {
     super.initState();
+    _editController = TextEditingController();
+    _editFocusNode = FocusNode();
+    _editFocusNode.addListener(_onFocusChange);
+
     _animController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 1.0, end: 1.28).animate(
+      duration: const Duration(milliseconds: 850),
+    );
+    _pulseAnimation = Tween<double>(begin: 1.0, end: 1.24).animate(
       CurvedAnimation(parent: _animController, curve: Curves.easeInOut),
     );
 
-    // Initial locale
-    final appLang = LocaleService.language.value;
-    if (appLang == 'te') {
-      _selectedLocale = 'te_IN';
-    } else if (appLang == 'hi') {
-      _selectedLocale = 'hi_IN';
-    } else {
-      _selectedLocale = 'en_IN';
+    final initLang = widget.initialLanguageCode ?? LocaleService.language.value;
+    _selectedLocale = SpeechService.getLocaleIdForLanguageCode(initLang);
+    if (initLang == 'te_en' && widget.allowCodeMixed) {
+      _selectedLocale = 'te_en';
     }
 
     _startListeningFlow();
   }
 
+  void _onFocusChange() {
+    if (_editFocusNode.hasFocus && _isListening) {
+      // Stop microphone automatically when user taps to edit or type manually
+      SpeechService.stopListening();
+      if (mounted) {
+        setState(() {
+          _isListening = false;
+          _isTypingOverride = true;
+          _statusMessage = tr('Edit your recognized query below');
+        });
+      }
+    }
+  }
+
   @override
   void dispose() {
+    _editFocusNode.removeListener(_onFocusChange);
+    _editFocusNode.dispose();
+    _editController.dispose();
     _animController.dispose();
     SpeechService.stopListening();
     super.dispose();
@@ -90,31 +122,30 @@ class _VoiceSearchModalState extends State<VoiceSearchModal>
       return 'వింటున్నారు... ఇప్పుడు మాట్లాడండి';
     } else if (_selectedLocale.startsWith('hi')) {
       return 'सुन रहे हैं... कृपया बोलिए';
-    } else if (_selectedLocale.startsWith('ta')) {
-      return 'கேட்கிறது... இப்போது பேசுங்கள்';
-    } else if (_selectedLocale.startsWith('kn')) {
-      return 'ಆಲಿಸುತ್ತಿದೆ... ಮಾತನಾಡಿ';
     }
     return 'Listening... Speak now';
   }
 
   String _getTapToStartPrompt() {
     if (_selectedLocale.startsWith('te')) {
-      return 'మాట్లాడటానికి మైక్ నొక్కండి';
+      return 'మాట్లాడటానికి మైక్ నొక్కండి లేదా క్రింద టైప్ చేయండి';
     } else if (_selectedLocale.startsWith('hi')) {
-      return 'बोलने के लिए माइक दबाएं';
-    } else if (_selectedLocale.startsWith('ta')) {
-      return 'பேச மைக்-ஐ அழுத்தவும்';
-    } else if (_selectedLocale.startsWith('kn')) {
-      return 'ಮಾತನಾಡಲು ಮೈಕ್ ಒತ್ತಿರಿ';
+      return 'बोलने के लिए माइक दबाएं या नीचे टाइप करें';
     }
-    return 'Tap mic to speak';
+    return 'Tap mic to speak or edit text below';
   }
 
   Future<void> _startListeningFlow() async {
+    if (TtsService.instance.currentlyPlayingId.value != null) {
+      await TtsService.instance.stop();
+      if (!mounted) return;
+    }
+    _animController.repeat(reverse: true);
     setState(() {
       _statusMessage = _getListeningPrompt();
       _isListening = true;
+      _isTypingOverride = false;
+      _lastError = null;
       _soundLevel = 0.0;
     });
 
@@ -123,30 +154,36 @@ class _VoiceSearchModalState extends State<VoiceSearchModal>
       onSoundLevel: (level) {
         if (!mounted) return;
         setState(() {
-          _soundLevel = (level / 10).clamp(0.0, 1.0);
+          _soundLevel = (level.abs() / 12).clamp(0.0, 1.0);
         });
       },
       onError: (error) {
         if (!mounted) return;
+        final classified = SpeechService.classifyError(error);
+        _animController.stop();
+        _animController.reset();
         setState(() {
           _isListening = false;
           _soundLevel = 0.0;
-          if (error.contains('timeout') || error.contains('no_match')) {
-            _statusMessage = _spokenText.isNotEmpty ? tr('Done') : _getTapToStartPrompt();
-          } else if (error.contains('network')) {
-            _statusMessage = tr('Check internet or tap mic to try again');
-          } else {
-            _statusMessage = _getTapToStartPrompt();
-          }
+          _lastError = classified;
+          _statusMessage = _editController.text.trim().isNotEmpty
+              ? tr('Review or edit the recognized text')
+              : classified.userMessage;
         });
       },
       onResult: (text, isFinal) {
-        if (!mounted) return;
+        if (!mounted || _isTypingOverride) return;
         setState(() {
-          _spokenText = text;
-          if (isFinal && text.trim().isNotEmpty) {
+          _editController.text = text;
+          _editController.selection = TextSelection.collapsed(offset: text.length);
+          _lastError = null;
+          if (isFinal) {
+            _animController.stop();
+            _animController.reset();
             _isListening = false;
-            _statusMessage = tr('Done');
+            _statusMessage = text.trim().isNotEmpty
+                ? tr('Review or edit before searching')
+                : _getTapToStartPrompt();
           }
         });
       },
@@ -154,9 +191,16 @@ class _VoiceSearchModalState extends State<VoiceSearchModal>
 
     if (!mounted) return;
     if (!success) {
+      _animController.stop();
+      _animController.reset();
       setState(() {
         _isListening = false;
-        _statusMessage = tr('Could not start microphone. Check permissions.');
+        _lastError ??= const SpeechErrorInfo(
+          code: 'permission_or_unavailable',
+          userMessage: 'Could not start microphone. Check permissions or type your query below.',
+          isPermissionError: true,
+        );
+        _statusMessage = _lastError!.userMessage;
       });
     }
   }
@@ -165,12 +209,17 @@ class _VoiceSearchModalState extends State<VoiceSearchModal>
     if (_isListening) {
       await SpeechService.stopListening();
       if (!mounted) return;
+      _animController.stop();
+      _animController.reset();
       setState(() {
         _isListening = false;
         _soundLevel = 0.0;
-        _statusMessage = _spokenText.trim().isNotEmpty ? tr('Done') : _getTapToStartPrompt();
+        _statusMessage = _editController.text.trim().isNotEmpty
+            ? tr('Review or edit before searching')
+            : _getTapToStartPrompt();
       });
     } else {
+      FocusScope.of(context).unfocus();
       await _startListeningFlow();
     }
   }
@@ -181,210 +230,310 @@ class _VoiceSearchModalState extends State<VoiceSearchModal>
       _selectedLocale = locale;
     });
     SpeechService.stopListening().then((_) {
-      _startListeningFlow();
+      if (mounted) _startListeningFlow();
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final hasText = _editController.text.trim().isNotEmpty;
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
       decoration: const BoxDecoration(
         color: AppColors.bg,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Drag handle
-          Container(
-            width: 44,
-            height: 4,
-            decoration: BoxDecoration(
-              color: AppColors.border,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Header
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.mic_rounded, color: AppColors.accent, size: 22),
-                  const SizedBox(width: 8),
-                  Text(
-                    tr('Voice Search'),
-                    style: GoogleFonts.outfit(
-                      color: AppColors.textPrimary,
-                      fontSize: 19,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.border,
+                borderRadius: BorderRadius.circular(2),
               ),
-              IconButton(
-                icon: const Icon(Icons.close_rounded, color: AppColors.textMuted),
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-
-          // Horizontal scrollable language selection chips
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _availableLanguages.length,
-              separatorBuilder: (context, index) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final lang = _availableLanguages[index];
-                return _buildLangChip(lang['name']!, lang['code']!);
-              },
             ),
-          ),
-          const SizedBox(height: 24),
-
-          // Animated Mic Circle with sound level ripples
-          Center(
-            child: GestureDetector(
-              onTap: _toggleListening,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  if (_isListening) ...[
-                    AnimatedBuilder(
-                      animation: _pulseAnimation,
-                      builder: (context, child) {
-                        final waveScale = _pulseAnimation.value + (_soundLevel * 0.4);
-                        return Container(
-                          width: 84 * waveScale,
-                          height: 84 * waveScale,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: AppColors.accent.withValues(alpha: 0.22),
-                          ),
-                        );
-                      },
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.mic_rounded, color: AppColors.accent, size: 22),
+                    const SizedBox(width: 8),
+                    Text(
+                      tr('Voice Search'),
+                      style: GoogleFonts.outfit(
+                        color: AppColors.textPrimary,
+                        fontSize: 19,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ],
-                  Container(
-                    width: 76,
-                    height: 76,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: LinearGradient(
-                        colors: _isListening
-                            ? [AppColors.accent, const Color(0xFF6366F1)]
-                            : [AppColors.surface, AppColors.border],
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, color: AppColors.textMuted),
+                  onPressed: () {
+                    SpeechService.stopListening();
+                    Navigator.pop(context);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _availableLanguages.length,
+                separatorBuilder: (context, index) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final lang = _availableLanguages[index];
+                  return _buildLangChip(lang['name']!, lang['code']!);
+                },
+              ),
+            ),
+            const SizedBox(height: 18),
+
+            // Animated Mic Circle + Live Waveform Bars
+            GestureDetector(
+              key: const ValueKey('voice_modal_mic_button'),
+              onTap: _toggleListening,
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 106,
+                    child: Center(
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          if (_isListening)
+                            AnimatedBuilder(
+                              animation: _pulseAnimation,
+                              builder: (context, child) {
+                                final waveScale = _pulseAnimation.value + (_soundLevel * 0.35);
+                                return Container(
+                                  width: 78 * waveScale,
+                                  height: 78 * waveScale,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: AppColors.accent.withValues(alpha: 0.2),
+                                  ),
+                                );
+                              },
+                            ),
+                          Container(
+                            width: 74,
+                            height: 74,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: LinearGradient(
+                                colors: _isListening
+                                    ? [AppColors.accent, const Color(0xFF4F46E5)]
+                                    : [AppColors.surface, AppColors.surfaceRaised],
+                              ),
+                              border: Border.all(
+                                color: _isListening ? AppColors.accent : AppColors.border,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: (_isListening ? AppColors.accent : Colors.black)
+                                      .withValues(alpha: 0.18),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                              color: _isListening ? Colors.white : AppColors.accent,
+                              size: 36,
+                            ),
+                          ),
+                        ],
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: (_isListening ? AppColors.accent : Colors.black).withValues(alpha: 0.25),
-                          blurRadius: 18,
-                          offset: const Offset(0, 4),
+                    ),
+                  ),
+                  ValueListenableBuilder<List<double>>(
+                    valueListenable: SpeechService.waveformSamplesNotifier,
+                    builder: (context, samples, _) {
+                      return SizedBox(
+                        height: 24,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            for (final s in samples)
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 90),
+                                margin: const EdgeInsets.symmetric(horizontal: 2),
+                                width: 4,
+                                height: _isListening ? (6 + s * 18) : 5,
+                                decoration: BoxDecoration(
+                                  color: _isListening
+                                      ? AppColors.accent.withValues(alpha: 0.85)
+                                      : AppColors.border,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                          ],
                         ),
-                      ],
-                    ),
-                    child: Icon(
-                      _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
-                      color: _isListening ? Colors.white : AppColors.textPrimary,
-                      size: 38,
-                    ),
+                      );
+                    },
                   ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 16),
+            const SizedBox(height: 12),
 
-          // Status prompt text
-          Text(
-            _statusMessage.isNotEmpty
-                ? _statusMessage
-                : (_isListening ? _getListeningPrompt() : _getTapToStartPrompt()),
-            textAlign: TextAlign.center,
-            style: GoogleFonts.inter(
-              color: _isListening ? AppColors.accent : AppColors.textSecondary,
-              fontWeight: FontWeight.w600,
-              fontSize: 14,
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Recognized Text Display Area
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            constraints: const BoxConstraints(minHeight: 64, maxHeight: 110),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: _spokenText.isNotEmpty ? AppColors.accent.withValues(alpha: 0.5) : AppColors.border,
-              ),
-            ),
-            child: SingleChildScrollView(
-              child: Text(
-                _spokenText.isEmpty
-                    ? (widget.hintText ?? tr('Say anything in any language...'))
-                    : _spokenText,
+            // Status / Error / Recovery Banner
+            if (_lastError != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.warning.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      _lastError!.isPermissionError
+                          ? Icons.mic_off_rounded
+                          : Icons.graphic_eq_rounded,
+                      size: 16,
+                      color: AppColors.warning,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        tr(_lastError!.userMessage),
+                        style: GoogleFonts.inter(
+                          color: AppColors.textPrimary,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Text(
+                _statusMessage.isNotEmpty
+                    ? _statusMessage
+                    : (_isListening ? _getListeningPrompt() : _getTapToStartPrompt()),
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
-                  color: _spokenText.isEmpty ? AppColors.textMuted : AppColors.textPrimary,
-                  fontSize: 15,
-                  fontWeight: _spokenText.isNotEmpty ? FontWeight.w600 : FontWeight.normal,
+                  color: _isListening ? AppColors.accent : AppColors.textSecondary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                ),
+              ),
+            const SizedBox(height: 12),
+
+            // Editable Recognized Transcript Field (supports text fallback & corrections)
+            TextField(
+              key: const ValueKey('voice_modal_transcript_field'),
+              controller: _editController,
+              focusNode: _editFocusNode,
+              maxLines: 3,
+              minLines: 2,
+              onChanged: (_) => setState(() {}),
+              style: GoogleFonts.inter(
+                color: AppColors.textPrimary,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+              ),
+              decoration: InputDecoration(
+                hintText: widget.hintText ?? tr('Speak or type your query here...'),
+                hintStyle: GoogleFonts.inter(color: AppColors.textMuted, fontSize: 13.5),
+                labelText: tr('Recognized / Editable Text'),
+                labelStyle: GoogleFonts.inter(color: AppColors.textSecondary, fontSize: 12),
+                filled: true,
+                fillColor: AppColors.surface,
+                suffixIcon: hasText
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded, size: 18, color: AppColors.textMuted),
+                        onPressed: () {
+                          _editController.clear();
+                          setState(() {});
+                        },
+                      )
+                    : null,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(
+                    color: hasText ? AppColors.accent.withValues(alpha: 0.5) : AppColors.border,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.accent, width: 1.5),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 20),
+            const SizedBox(height: 16),
 
-          // Action buttons
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.pop(context),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    side: const BorderSide(color: AppColors.border),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text(
-                    tr('Cancel'),
-                    style: GoogleFonts.inter(color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: _spokenText.trim().isNotEmpty
-                      ? () {
-                          SpeechService.stopListening();
-                          Navigator.pop(context, _spokenText.trim());
-                        }
-                      : null,
-                  icon: const Icon(Icons.check_rounded, color: Colors.white, size: 20),
-                  label: Text(
-                    tr('Use Text'),
-                    style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.accent,
-                    disabledBackgroundColor: AppColors.border,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            // Action Buttons
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      SpeechService.stopListening();
+                      Navigator.pop(context);
+                    },
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      side: const BorderSide(color: AppColors.border),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: Text(
+                      tr('Cancel'),
+                      style: GoogleFonts.inter(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-        ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    key: const ValueKey('voice_modal_use_text_button'),
+                    onPressed: hasText
+                        ? () {
+                            SpeechService.stopListening();
+                            Navigator.pop(context, _editController.text.trim());
+                          }
+                        : null,
+                    icon: const Icon(Icons.check_rounded, color: Colors.white, size: 20),
+                    label: Text(
+                      tr('Use Text'),
+                      style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.accent,
+                      disabledBackgroundColor: AppColors.border,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

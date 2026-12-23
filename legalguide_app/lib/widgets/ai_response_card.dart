@@ -147,6 +147,33 @@ class _AiResponseCardState extends State<AiResponseCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // AI vs Verified Legal Reference Distinction Banner
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.auto_awesome_rounded, size: 14, color: Color(0xFF4338CA)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    tr('AI Explanation — Verify statutes via Official Source below'),
+                    style: GoogleFonts.inter(
+                      color: AppColors.textSecondary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           // Status indicator (Offline / Online / Login hint / Service Unavailable)
           if (widget.message.requiresLogin)
             _buildStatusBanner(
@@ -611,66 +638,162 @@ class _AiResponseCardState extends State<AiResponseCard> {
     return ValueListenableBuilder<String?>(
       valueListenable: TtsService.instance.currentlyPlayingId,
       builder: (context, playingId, _) {
-        final isPlaying = playingId == _ttsId;
+        return ValueListenableBuilder<TtsPlaybackState>(
+          valueListenable: TtsService.instance.playbackState,
+          builder: (context, playbackState, _) {
+            final isThisActive = playingId == _ttsId;
+            final isPlaying = isThisActive && playbackState == TtsPlaybackState.playing;
+            final isPaused = isThisActive && playbackState == TtsPlaybackState.paused;
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Divider(color: AppColors.border, height: 18),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            final bulletsToSpeak = (_summaryBullets != null && _summaryBullets!.isNotEmpty)
+                ? _summaryBullets
+                : null;
+            final completeText = _parsed.buildCompleteTtsText(
+              summaryBullets: bulletsToSpeak,
+            );
+            final isTooLongForAuto = TtsService.isExcessivelyLong(completeText);
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Listen / Stop Button
-                InkWell(
-                  onTap: () {
-                    if (isPlaying) {
-                      TtsService.instance.stop();
-                    } else {
-                      final bulletsToSpeak = (_summaryBullets != null && _summaryBullets!.isNotEmpty)
-                          ? _summaryBullets
-                          : null;
-                      final completeText = _parsed.buildCompleteTtsText(
-                        summaryBullets: bulletsToSpeak,
-                      );
-                      TtsService.instance.speak(completeText, id: _ttsId);
-                    }
-                  },
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
-                    decoration: BoxDecoration(
-                      color: isPlaying
-                          ? const Color(0xFFFEE2E2)
-                          : const Color(0xFFEEF2FF),
+                const Divider(color: AppColors.border, height: 18),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    // 1. Play / Pause / Resume Button (with long-answer safeguard)
+                    InkWell(
+                      key: const ValueKey('ai_tts_play_pause_button'),
+                      onTap: () {
+                        if (isPlaying) {
+                          TtsService.instance.pause();
+                        } else if (isPaused) {
+                          TtsService.instance.resume();
+                        } else if (isTooLongForAuto && _parsed.quickAnswer.isNotEmpty) {
+                          showModalBottomSheet<void>(
+                            context: context,
+                            backgroundColor: AppColors.surface,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+                            ),
+                            builder: (ctx) => SafeArea(
+                              child: Padding(
+                                padding: const EdgeInsets.all(20),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      tr('Choose Voice Playback Length'),
+                                      style: GoogleFonts.outfit(
+                                        color: AppColors.textPrimary,
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      tr('This answer is detailed. Speak only the quick summary or listen to the complete answer.'),
+                                      style: GoogleFonts.inter(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    ListTile(
+                                      leading: const Icon(Icons.bolt_rounded, color: AppColors.accent),
+                                      title: Text(tr('Speak Quick Answer Only'), style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
+                                      onTap: () {
+                                        Navigator.pop(ctx);
+                                        TtsService.instance.speak(_parsed.quickAnswer, id: _ttsId);
+                                      },
+                                    ),
+                                    ListTile(
+                                      leading: const Icon(Icons.menu_book_rounded, color: Color(0xFF4338CA)),
+                                      title: Text(tr('Speak Complete Answer'), style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
+                                      onTap: () {
+                                        Navigator.pop(ctx);
+                                        TtsService.instance.speak(completeText, id: _ttsId);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        } else {
+                          TtsService.instance.speak(completeText, id: _ttsId);
+                        }
+                      },
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: isPlaying ? const Color(0xFFFCA5A5) : const Color(0xFFC7D2FE),
-                        width: 1.2,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isPlaying ? Icons.stop_rounded : Icons.volume_up_rounded,
-                          size: 16,
-                          color: isPlaying ? const Color(0xFFDC2626) : const Color(0xFF4338CA),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          isPlaying ? tr('Stop') : tr('Listen'),
-                          style: GoogleFonts.inter(
-                            color: isPlaying ? const Color(0xFFDC2626) : const Color(0xFF4338CA),
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
+                        decoration: BoxDecoration(
+                          color: isPlaying
+                              ? const Color(0xFFFEF3C7)
+                              : const Color(0xFFEEF2FF),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isPlaying ? const Color(0xFFF59E0B) : const Color(0xFFC7D2FE),
+                            width: 1.2,
                           ),
                         ),
-                      ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isPlaying
+                                  ? Icons.pause_rounded
+                                  : (isPaused ? Icons.play_arrow_rounded : Icons.volume_up_rounded),
+                              size: 16,
+                              color: isPlaying ? const Color(0xFFB45309) : const Color(0xFF4338CA),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              isPlaying
+                                  ? tr('Pause')
+                                  : (isPaused ? tr('Resume') : tr('Listen')),
+                              style: GoogleFonts.inter(
+                                color: isPlaying ? const Color(0xFFB45309) : const Color(0xFF4338CA),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
-                ),
+
+                    if (isThisActive && (isPlaying || isPaused))
+                      InkWell(
+                        key: const ValueKey('ai_tts_stop_button'),
+                        onTap: () => TtsService.instance.stop(),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEE2E2),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFFCA5A5), width: 1.2),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.stop_rounded, size: 16, color: Color(0xFFDC2626)),
+                              const SizedBox(width: 4),
+                              Text(
+                                tr('Stop'),
+                                style: GoogleFonts.inter(
+                                  color: const Color(0xFFDC2626),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
 
                 // 2. Read More / Read Less Toggle
                 if (hasDetailedContent)
@@ -804,6 +927,8 @@ class _AiResponseCardState extends State<AiResponseCard> {
             ),
           ],
         );
+      },
+    );
       },
     );
   }

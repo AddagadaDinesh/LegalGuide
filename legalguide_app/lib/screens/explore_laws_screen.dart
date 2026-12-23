@@ -140,9 +140,11 @@ class _ExploreLawsScreenState extends State<ExploreLawsScreen> {
     final spoken = await showVoiceSearchModal(
       context: context,
       hintText: tr('Say law name, section number, or topic...'),
+      allowCodeMixed: true,
     );
     if (spoken != null && spoken.isNotEmpty) {
       _searchController.text = spoken;
+      _searchController.selection = TextSelection.collapsed(offset: spoken.length);
       _onQueryChanged(spoken);
     }
   }

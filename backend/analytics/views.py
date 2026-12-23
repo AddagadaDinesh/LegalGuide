@@ -50,6 +50,7 @@ FEATURE_NAME_MAP = {
     "legal_documents": "Legal Documents & Formats",
     "saved_laws": "Saved Laws & Bookmarks",
     "legal_help": "Need Legal Help",
+    "voice_navigator": "Citizen Voice Service Navigator",
 }
 
 

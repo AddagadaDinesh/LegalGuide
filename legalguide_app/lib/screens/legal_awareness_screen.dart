@@ -8,7 +8,9 @@ import '../services/admin_analytics_service.dart';
 import '../services/analytics_service.dart';
 import '../services/auth_service.dart';
 import '../services/locale_service.dart';
+import '../services/tts_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/voice_search_modal.dart';
 
 /// Dedicated parent screen for practical everyday legal topics and citizen awareness.
 ///
@@ -39,8 +41,35 @@ class _LegalAwarenessScreenState extends State<LegalAwarenessScreen> {
 
   @override
   void dispose() {
+    if (TtsService.instance.currentlyPlayingId.value == 'legal_awareness_overview') {
+      TtsService.instance.stop();
+    }
     LegalAwarenessData.awarenessVersion.removeListener(_onVersionChanged);
     super.dispose();
+  }
+
+  Future<void> _openVoiceTopicJump(List<LegalAwarenessItem> items) async {
+    await TtsService.instance.stop();
+    if (!mounted) return;
+    final spoken = await showVoiceSearchModal(
+      context: context,
+      hintText: tr('Say a topic like Traffic, Railway, Cyber, or Consumer...'),
+    );
+    if (spoken == null || spoken.trim().isEmpty || !mounted) return;
+    final q = spoken.toLowerCase();
+    for (final item in items) {
+      if (item.title.toLowerCase().contains(q) ||
+          item.description.toLowerCase().contains(q) ||
+          item.id.toLowerCase().contains(q) ||
+          q.split(' ').any((w) => w.length >= 4 && item.title.toLowerCase().contains(w))) {
+        AnalyticsService.trackFeature('awareness_${item.id}');
+        Navigator.push(context, MaterialPageRoute(builder: item.screenBuilder));
+        return;
+      }
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('${tr("No matching awareness topic found for")} "$spoken"')),
+    );
   }
 
   @override
@@ -71,6 +100,33 @@ class _LegalAwarenessScreenState extends State<LegalAwarenessScreen> {
             ),
             centerTitle: false,
             actions: [
+              ValueListenableBuilder<String?>(
+                valueListenable: TtsService.instance.currentlyPlayingId,
+                builder: (context, playingId, _) {
+                  final active = playingId == 'legal_awareness_overview';
+                  return IconButton(
+                    icon: Icon(
+                      active ? Icons.stop_rounded : Icons.volume_up_rounded,
+                      color: active ? AppColors.danger : AppColors.accent,
+                    ),
+                    tooltip: active ? tr('Stop') : tr('Listen to overview'),
+                    onPressed: () {
+                      final overview = '${tr("Legal Awareness")}. '
+                          '${tr("Explore important rights, rules and legal protections for everyday situations.")} '
+                          '${items.map((e) => tr(e.title)).join(". ")}.';
+                      TtsService.instance.toggle(
+                        text: overview,
+                        id: 'legal_awareness_overview',
+                      );
+                    },
+                  );
+                },
+              ),
+              IconButton(
+                icon: const Icon(Icons.mic_rounded, color: AppColors.accent),
+                tooltip: tr('Speak topic name'),
+                onPressed: () => _openVoiceTopicJump(items),
+              ),
               if (AuthService.isAdmin)
                 IconButton(
                   icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.accent),

@@ -33,4 +33,5 @@ urlpatterns = [
     path("api/auth/", include("accounts.urls")),
     path("api/accounts/", include("accounts.urls")),
     path("api/", include("analytics.urls")),
+    path("api/voice-navigator/", include("voice_navigator.urls")),
 ]

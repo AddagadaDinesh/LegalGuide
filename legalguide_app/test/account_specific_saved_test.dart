@@ -1,11 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:legalguide_app/repositories/legal_data_repository.dart';
 import 'package:legalguide_app/services/bookmark_service.dart';
 
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    LegalDataRepository.invalidateSectionCache();
+    BookmarkService.resetForTesting();
+    BookmarkService.validSectionIdsOverride = {1, 2, 3, 5, 10, 20, 30};
     await BookmarkService.initForUser(null);
+  });
+
+  tearDown(() {
+    BookmarkService.resetForTesting();
+    LegalDataRepository.invalidateSectionCache();
   });
 
   group('Account-Specific Saved Items Tests (TEST 1 to TEST 7)', () {

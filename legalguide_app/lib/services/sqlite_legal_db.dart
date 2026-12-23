@@ -11,6 +11,8 @@ import '../models/legal_matter.dart';
 import '../models/legal_section.dart';
 import '../models/legal_section_version.dart';
 import '../models/awareness_topic.dart';
+import '../models/voice_navigator/service_case.dart';
+import '../models/voice_navigator/service_workflow.dart';
 import 'auth_service.dart';
 
 class SqliteLegalDb {
@@ -314,6 +316,77 @@ class SqliteLegalDb {
         updated_at TEXT
       )
     ''');
+
+    await _ensureVoiceNavigatorTables(db);
+  }
+
+  static Future<void> _ensureVoiceNavigatorTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_services_cache (
+        service_key TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'published',
+        updated_at TEXT
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_cases (
+        case_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        service_key TEXT,
+        service_title TEXT,
+        language_mode TEXT NOT NULL DEFAULT 'en',
+        current_step TEXT NOT NULL DEFAULT 'intent_discovery',
+        status TEXT NOT NULL DEFAULT 'in_progress',
+        collected_slots_json TEXT,
+        missing_fields_json TEXT,
+        checklist_json TEXT,
+        readiness_score INTEGER NOT NULL DEFAULT 0,
+        mock_summary_json TEXT,
+        redacted_pii_count INTEGER NOT NULL DEFAULT 0,
+        escalated_to_human INTEGER NOT NULL DEFAULT 0,
+        escalation_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_turns (
+        id TEXT PRIMARY KEY,
+        case_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        raw_transcript TEXT NOT NULL,
+        normalized_text TEXT,
+        language_code TEXT NOT NULL DEFAULT 'en',
+        is_noisy_recovered INTEGER NOT NULL DEFAULT 0,
+        intent_tag TEXT,
+        verified_facts_json TEXT,
+        ai_explanation TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_audit_entries (
+        id TEXT PRIMARY KEY,
+        case_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        actor_username TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        metadata_json TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    try {
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_voice_cases_user ON voice_cases(user_id, updated_at)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_voice_turns_case ON voice_turns(case_id, user_id, created_at)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_voice_audit_case ON voice_audit_entries(case_id, user_id, created_at)');
+    } catch (_) {}
   }
 
   static Future<void> _createTables(Database db) async {
@@ -534,6 +607,8 @@ class SqliteLegalDb {
         updated_at TEXT
       )
     ''');
+
+    await _ensureVoiceNavigatorTables(db);
   }
 
   static Future<void> _seedInitialData(Database db) async {
@@ -1636,5 +1711,213 @@ class SqliteLegalDb {
       where: 'id = ? AND user_id = ?',
       whereArgs: [message.conversationId, uid],
     );
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Citizen Voice Service Navigator (Strictly Isolated Tables & User Scoping)
+  // ───────────────────────────────────────────────────────────────────────────
+  static Future<void> upsertVoiceServices(List<ServiceWorkflow> services) async {
+    final db = await database;
+    await _ensureVoiceNavigatorTables(db);
+    final batch = db.batch();
+    final now = DateTime.now().toIso8601String();
+    for (final svc in services) {
+      if (!svc.isPublished) continue;
+      batch.insert(
+        'voice_services_cache',
+        {
+          'service_key': svc.serviceKey,
+          'payload_json': jsonEncode(svc.toJson()),
+          'status': svc.status,
+          'updated_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<ServiceWorkflow>> getVoiceServices() async {
+    final db = await database;
+    await _ensureVoiceNavigatorTables(db);
+    final rows = await db.query(
+      'voice_services_cache',
+      where: 'status = ?',
+      whereArgs: ['published'],
+    );
+    final list = <ServiceWorkflow>[];
+    for (final row in rows) {
+      try {
+        final map = jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
+        final svc = ServiceWorkflow.fromJson(map);
+        if (svc.isPublished) list.add(svc);
+      } catch (_) {}
+    }
+    list.sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+    return list;
+  }
+
+  static Future<void> saveVoiceCase(ServiceCase serviceCase, {String? userId}) async {
+    final db = await database;
+    await _ensureVoiceNavigatorTables(db);
+    final uid = _resolveEffectiveUserId(userId ?? serviceCase.userId);
+    final batch = db.batch();
+
+    batch.insert(
+      'voice_cases',
+      {
+        'case_id': serviceCase.caseId,
+        'user_id': uid,
+        'service_key': serviceCase.serviceKey,
+        'service_title': serviceCase.serviceTitle,
+        'language_mode': serviceCase.languageMode,
+        'current_step': serviceCase.currentStep,
+        'status': serviceCase.status,
+        'collected_slots_json': jsonEncode(serviceCase.collectedSlots),
+        'missing_fields_json': jsonEncode(serviceCase.missingFields),
+        'checklist_json': jsonEncode(serviceCase.checklist.map((e) => e.toJson()).toList()),
+        'readiness_score': serviceCase.readinessScore,
+        'mock_summary_json': jsonEncode(serviceCase.mockSummary),
+        'redacted_pii_count': serviceCase.redactedPiiCount,
+        'escalated_to_human': serviceCase.escalatedToHuman ? 1 : 0,
+        'escalation_reason': serviceCase.escalationReason,
+        'created_at': serviceCase.createdAt.toIso8601String(),
+        'updated_at': serviceCase.updatedAt.toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+
+    for (final t in serviceCase.turns) {
+      batch.insert(
+        'voice_turns',
+        {
+          'id': t.id,
+          'case_id': serviceCase.caseId,
+          'user_id': uid,
+          'role': t.role,
+          'raw_transcript': t.rawTranscript,
+          'normalized_text': t.normalizedText,
+          'language_code': t.languageCode,
+          'is_noisy_recovered': t.isNoisyRecovered ? 1 : 0,
+          'intent_tag': t.intentTag,
+          'verified_facts_json': jsonEncode(t.verifiedFacts),
+          'ai_explanation': t.aiExplanation,
+          'created_at': t.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+
+    for (final a in serviceCase.auditEntries) {
+      batch.insert(
+        'voice_audit_entries',
+        {
+          'id': a.id,
+          'case_id': serviceCase.caseId,
+          'user_id': uid,
+          'actor_username': a.actorUsername,
+          'event_type': a.eventType,
+          'detail': a.detail,
+          'metadata_json': jsonEncode(a.metadata),
+          'created_at': a.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<ServiceCase>> getVoiceCases({String? userId}) async {
+    final db = await database;
+    await _ensureVoiceNavigatorTables(db);
+    final uid = _resolveEffectiveUserId(userId);
+    final rows = await db.query(
+      'voice_cases',
+      where: 'user_id = ?',
+      whereArgs: [uid],
+      orderBy: 'updated_at DESC',
+    );
+    final cases = <ServiceCase>[];
+    for (final row in rows) {
+      final cid = row['case_id'] as String;
+      final turnRows = await db.query(
+        'voice_turns',
+        where: 'case_id = ? AND user_id = ?',
+        whereArgs: [cid, uid],
+        orderBy: 'created_at ASC',
+      );
+      final auditRows = await db.query(
+        'voice_audit_entries',
+        where: 'case_id = ? AND user_id = ?',
+        whereArgs: [cid, uid],
+        orderBy: 'created_at ASC',
+      );
+
+      final parsedTurns = turnRows.map((trRow) {
+        return ServiceTurn(
+          id: trRow['id'] as String,
+          caseId: cid,
+          role: trRow['role'] as String,
+          rawTranscript: trRow['raw_transcript'] as String,
+          normalizedText: trRow['normalized_text'] as String? ?? '',
+          languageCode: trRow['language_code'] as String? ?? 'en',
+          isNoisyRecovered: (trRow['is_noisy_recovered'] as int? ?? 0) == 1,
+          intentTag: trRow['intent_tag'] as String? ?? '',
+          verifiedFacts: Map<String, dynamic>.from(
+            jsonDecode((trRow['verified_facts_json'] as String?) ?? '{}') as Map,
+          ),
+          aiExplanation: trRow['ai_explanation'] as String? ?? '',
+          createdAt: DateTime.tryParse(trRow['created_at'] as String? ?? '') ?? DateTime.now(),
+        );
+      }).toList();
+
+      final parsedAudits = auditRows.map((auRow) {
+        return ServiceAuditEntry(
+          id: auRow['id'] as String,
+          caseId: cid,
+          actorUsername: auRow['actor_username'] as String? ?? 'citizen',
+          eventType: auRow['event_type'] as String? ?? 'info',
+          detail: auRow['detail'] as String? ?? '',
+          metadata: Map<String, dynamic>.from(
+            jsonDecode((auRow['metadata_json'] as String?) ?? '{}') as Map,
+          ),
+          createdAt: DateTime.tryParse(auRow['created_at'] as String? ?? '') ?? DateTime.now(),
+        );
+      }).toList();
+
+      cases.add(ServiceCase(
+        caseId: cid,
+        userId: uid,
+        serviceKey: row['service_key'] as String? ?? '',
+        serviceTitle: row['service_title'] as String? ?? '',
+        languageMode: row['language_mode'] as String? ?? 'en',
+        currentStep: row['current_step'] as String? ?? 'intent_discovery',
+        status: row['status'] as String? ?? 'in_progress',
+        collectedSlots: Map<String, dynamic>.from(
+          jsonDecode((row['collected_slots_json'] as String?) ?? '{}') as Map,
+        ),
+        missingFields: (jsonDecode((row['missing_fields_json'] as String?) ?? '[]') as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(),
+        checklist: (jsonDecode((row['checklist_json'] as String?) ?? '[]') as List)
+            .whereType<Map>()
+            .map((e) => ServiceChecklistItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        readinessScore: (row['readiness_score'] as num?)?.toInt() ?? 0,
+        mockSummary: Map<String, dynamic>.from(
+          jsonDecode((row['mock_summary_json'] as String?) ?? '{}') as Map,
+        ),
+        redactedPiiCount: (row['redacted_pii_count'] as num?)?.toInt() ?? 0,
+        escalatedToHuman: (row['escalated_to_human'] as int? ?? 0) == 1,
+        escalationReason: row['escalation_reason'] as String? ?? '',
+        createdAt: DateTime.tryParse(row['created_at'] as String? ?? '') ?? DateTime.now(),
+        updatedAt: DateTime.tryParse(row['updated_at'] as String? ?? '') ?? DateTime.now(),
+        turns: parsedTurns,
+        auditEntries: parsedAudits,
+      ));
+    }
+    return cases;
   }
 }
